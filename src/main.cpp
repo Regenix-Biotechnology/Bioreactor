@@ -1,6 +1,7 @@
 #include "main.h"
 #include "serialReader.h"
 #include "test_conditions.h"
+#include "heat_test.h"
 
 float puissnace_pompes;
 
@@ -321,6 +322,11 @@ void loop()
             setValvesState(CLOSE, CLOSE, CLOSE);
             setPressureChamberState(OFF);
             setHeatersState(OFF);
+        }
+        else if (isHeatTestActive())
+        {
+            // Heating test (HEAT_TEST=START): outputs and setpoint set by heat_test.cpp
+            updateHeatTest();
         }
         else if (isConditionTestActive())
         {

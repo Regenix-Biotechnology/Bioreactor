@@ -1,6 +1,7 @@
 #include "serialReader.h"
 #include "serial_protocol.h"
 #include "test_conditions.h"
+#include "heat_test.h"
 #include <stdlib.h>
 #include <math.h>
 
@@ -169,6 +170,7 @@ static void printStatusSnapshot(bool hasId, uint32_t id)
     Serial.println(doCalLine + suffix);
 
     Serial.println("STATUS:" + getConditionTestStatusFields() + suffix);
+    Serial.println("STATUS:" + getHeatTestStatusFields() + suffix);
 }
 
 static bool parseStateName(const String &name, eBioreactorState &state)
@@ -319,6 +321,8 @@ void receiveSerialCommand()
                 Serial.println("ERR:FLOW_TEST:ALREADY_RUNNING" + idSuffix);
             else if (isConditionTestActive())
                 Serial.println("ERR:FLOW_TEST:CONDITION_TEST_RUNNING" + idSuffix);
+            else if (isHeatTestActive())
+                Serial.println("ERR:FLOW_TEST:HEAT_TEST_RUNNING" + idSuffix);
             else if (isPressureChamberFlowTestPurgeRequired(valve))
                 Serial.println("ERR:FLOW_TEST:PURGE_CONFIRM_REQUIRED;RUN_PURGE_AND_SEND_FLOW_TEST_PURGE_DONE" + idSuffix);
             else if (startPressureChamberFlowTest(valve))
@@ -337,6 +341,8 @@ void receiveSerialCommand()
                 Serial.println("ERR:FLOW_TEST:ALREADY_RUNNING" + idSuffix);
             else if (isConditionTestActive())
                 Serial.println("ERR:FLOW_TEST:CONDITION_TEST_RUNNING" + idSuffix);
+            else if (isHeatTestActive())
+                Serial.println("ERR:FLOW_TEST:HEAT_TEST_RUNNING" + idSuffix);
             else if (isPressureChamberFlowTestPurgeRequired(valve))
                 Serial.println("ERR:FLOW_TEST:PURGE_CONFIRM_REQUIRED;RUN_PURGE_AND_SEND_FLOW_TEST_PURGE_DONE" + idSuffix);
             else if (startPressureChamberFlowTestAuto(valve))
@@ -375,7 +381,67 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ heating test
+        if (command == "HEAT_TEST=START" || command.startsWith("HEAT_TEST=START,"))
+        {
+            long firstStep = 1;
+            if (command.length() > 15) // "HEAT_TEST=START," + number
+            {
+                const String stepText = command.substring(16);
+                const char *text = stepText.c_str();
+                char *end = nullptr;
+                firstStep = strtol(text, &end, 10);
+                if (end == text || *end != '\0')
+                {
+                    Serial.println("ERR:HEAT_TEST:FORMAT" + idSuffix);
+                    return;
+                }
+            }
+            const eHeatTestStartResult result =
+                (firstStep < 1 || firstStep > HEAT_TEST_STEP_COUNT)
+                    ? HEAT_TEST_START_INVALID_STEP
+                    : startHeatTest((uint8_t)firstStep);
+            if (result == HEAT_TEST_START_OK)
+                Serial.println("OK:" + command + idSuffix);
+            else if (result == HEAT_TEST_START_WRONG_STATE)
+                Serial.println("ERR:HEAT_TEST:STATE_REQUIRED;STATE=" +
+                               String(static_cast<int>(bioreactorState)) + idSuffix);
+            else if (result == HEAT_TEST_START_OTHER_TEST)
+                Serial.println("ERR:HEAT_TEST:OTHER_TEST_ACTIVE;STOP_TEST_COND_OR_SEND_STATE_IDLE_THEN_STATE_TEST" + idSuffix);
+            else if (result == HEAT_TEST_START_ALREADY_RUNNING)
+                Serial.println("ERR:HEAT_TEST:ALREADY_RUNNING" + idSuffix);
+            else
+                Serial.println("ERR:HEAT_TEST:INVALID_STEP;MIN=1;MAX=" + String(HEAT_TEST_STEP_COUNT) + idSuffix);
+            return;
+        }
+        if (command == "HEAT_TEST=NEXT")
+        {
+            if (advanceHeatTest())
+                Serial.println("OK:" + command + idSuffix);
+            else
+                Serial.println(String(isHeatTestActive() ? "ERR:HEAT_TEST:LAST_STEP" : "ERR:HEAT_TEST:NOT_ACTIVE") + idSuffix);
+            return;
+        }
+        if (command == "HEAT_TEST=STOP")
+        {
+            if (stopHeatTest("USER_STOP"))
+                Serial.println("OK:" + command + idSuffix);
+            else
+                Serial.println("ERR:HEAT_TEST:NOT_ACTIVE" + idSuffix);
+            return;
+        }
+        if (command == "HEAT_TEST=STATUS")
+        {
+            Serial.println("STATUS:" + getHeatTestStatusFields() + idSuffix);
+            return;
+        }
+
         // ------------------------------------------------------------ condition test sequence
+        if ((command == "TEST_COND=START" || command.startsWith("TEST_COND=START,")) && isHeatTestActive())
+        {
+            Serial.println("ERR:TEST_COND:HEAT_TEST_RUNNING" + idSuffix);
+            return;
+        }
         if (command == "TEST_COND=START" || command.startsWith("TEST_COND=START,"))
         {
             long firstStep = 1;

@@ -1,5 +1,6 @@
 #include "bioreactor_controller.h"
 #include "test_conditions.h"
+#include "heat_test.h"
 #include "water_temperature.h"
 #include <math.h>
 
@@ -572,6 +573,7 @@ void setBioreactorState(uint8_t state_int)
     {
         resetPressureChamberFlowTest();
         stopConditionTest("STATE_CHANGED"); // no effect if the condition test is not running
+        stopHeatTest("STATE_CHANGED");      // no effect if the heating test is not running
     }
 
     if (!isCleaningState)
@@ -827,6 +829,7 @@ void beginBioreactorPreferences()
 
     // Resume a condition test interrupted by a reboot (only if we restart in TEST)
     restoreConditionTestAfterBoot();
+    restoreHeatTestAfterBoot();
 }
 
 eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints)
@@ -1040,7 +1043,7 @@ void setHeatersState(bool heaterState)
     }
 
     if (heaterState &&
-        isHeaterPermitted(bioreactorState, cleaningCycle, temperatureDataSafe, isConditionTestActive()) &&
+        isHeaterPermitted(bioreactorState, cleaningCycle, temperatureDataSafe, isConditionTestActive() || isHeatTestActive()) &&
         belowTemperatureSetpoint &&
         !airTooHot)
         heater.setLevel(temperatureController.getHeaterPower());
@@ -1387,7 +1390,9 @@ void printBioreactorStateToSerial()
         Serial.print(";DOOR_OPEN=");
         Serial.print(limitSwitch.getDoorState() ? "1" : "0");
         Serial.print(";TEST_COND_STEP=");
-        Serial.println(getConditionTestStep());
+        Serial.print(getConditionTestStep());
+        Serial.print(";HEAT_TEST_STEP=");
+        Serial.println(getHeatTestStep());
 
         Serial.println("> Bioreactor State: " + String(static_cast<int>(bioreactorState)));
         // Serial.println("> Water Temperature (°C): " + String(tempSensor.getTemperatureC()));
