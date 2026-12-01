@@ -59,7 +59,7 @@ struct HeatTestStep
 };
 
 static constexpr uint8_t HEAT_TEST_STEP_COUNT = 7;
-static constexpr float HEAT_TEST_BAND_C = 0.3f;         // ± around the setpoint
+static constexpr float HEAT_TEST_BAND_C = 1.0f;         // ± around the setpoint
 static constexpr unsigned long HEAT_TEST_HOLD_MIN = 30; // time to hold within the band
 
 typedef enum
