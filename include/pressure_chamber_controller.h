@@ -35,8 +35,15 @@ public:
     bool getValveState(eValves Valve) const;
     unsigned long getValveOpenDurationMs(eValves Valve) const;
     float getO2Reference() const;
-    float getCO2Reference() const;
+    float getCO2Reference() const;     // consigne CO2 effective (base + correction pH)
+    float getCO2BaseReference() const; // consigne CO2 demandée par l'utilisateur (sans correction pH)
+    float getCO2Trim() const { return this->co2Trim; }
+    float getCO2Tolerance() const { return CO2_DEAD_ZONE; }
+    float getO2Tolerance() const { return O2_DEAD_ZONE; }
+    // Consigne de base : remet la correction pH à zéro.
     void setReferenceLevel(eValves Valve, float ReferenceLevel);
+    // Correction de la consigne CO2 décidée par la régulation du pH (ppm, s'ajoute à la base).
+    void setCO2Trim(float trimPpm);
     void setPressureChamberState(bool state) { this->pressureChamberState = state; }
     unsigned long getCO2MinPulseMs() const { return this->co2MinPulseMs; }
 
@@ -72,8 +79,11 @@ private:
     float o2MaxRef;
     float co2MinRef;
     float co2MaxRef;
-    float co2Ref;
+    float co2Ref;     // consigne effective = co2BaseRef + co2Trim
+    float co2BaseRef; // consigne demandée
+    float co2Trim;    // correction pH
     float o2Ref;
+    void applyCO2Reference();
 
     // Modèle de débit (loi de Poiseuille) : à valider par un étalonnage de gain (voir *_GAIN_* plus bas).
     static constexpr float R = 0.0043;                           // Rayon intérieur du tube (m)

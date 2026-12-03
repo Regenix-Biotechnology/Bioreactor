@@ -39,6 +39,8 @@ PressureChamberController::PressureChamberController()
       co2MinRef(CO2_REF - CO2_DEAD_ZONE),
       co2MaxRef(CO2_REF + CO2_DEAD_ZONE),
       co2Ref(CO2_REF),
+      co2BaseRef(CO2_REF),
+      co2Trim(0.0f),
       o2Ref(O2_REF)
 {
 }
@@ -402,6 +404,29 @@ float PressureChamberController::getCO2Reference() const
     return this->co2Ref;
 }
 
+float PressureChamberController::getCO2BaseReference() const
+{
+    return this->co2BaseRef;
+}
+
+/** @brief Consigne effective = base + correction pH, bornes = consigne ± zone morte. */
+void PressureChamberController::applyCO2Reference()
+{
+    this->co2Ref = this->co2BaseRef + this->co2Trim;
+    this->co2MinRef = this->co2Ref - CO2_DEAD_ZONE;
+    this->co2MaxRef = this->co2Ref + CO2_DEAD_ZONE;
+}
+
+/**
+ * @brief Correction de la consigne CO2 par la régulation du pH (voir ph_co2_regulation.cpp).
+ * @param trimPpm Correction en ppm (positive = plus de CO2, donc pH plus bas).
+ */
+void PressureChamberController::setCO2Trim(float trimPpm)
+{
+    this->co2Trim = isfinite(trimPpm) ? trimPpm : 0.0f;
+    applyCO2Reference();
+}
+
 /**
  * @brief Sets the reference level for the specified valve.
  * @param Valve The valve to set the reference level for.
@@ -417,9 +442,10 @@ void PressureChamberController::setReferenceLevel(eValves Valve, float Reference
         this->o2MaxRef = ReferenceLevel + O2_DEAD_ZONE;
         break;
     case CO2:
-        this->co2Ref = ReferenceLevel;
-        this->co2MinRef = ReferenceLevel - CO2_DEAD_ZONE;
-        this->co2MaxRef = ReferenceLevel + CO2_DEAD_ZONE;
+        // Nouvelle consigne de base : la correction pH repart de zéro.
+        this->co2BaseRef = ReferenceLevel;
+        this->co2Trim = 0.0f;
+        applyCO2Reference();
         break;
     default:
         break;

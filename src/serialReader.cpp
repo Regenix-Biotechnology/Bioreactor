@@ -2,6 +2,7 @@
 #include "serial_protocol.h"
 #include "test_conditions.h"
 #include "heat_test.h"
+#include "ph_co2_regulation.h"
 #include <stdlib.h>
 #include <math.h>
 
@@ -171,6 +172,7 @@ static void printStatusSnapshot(bool hasId, uint32_t id)
 
     Serial.println("STATUS:" + getConditionTestStatusFields() + suffix);
     Serial.println("STATUS:" + getHeatTestStatusFields() + suffix);
+    Serial.println("STATUS:" + getPhCO2StatusFields() + suffix);
 }
 
 static bool parseStateName(const String &name, eBioreactorState &state)
@@ -433,6 +435,37 @@ void receiveSerialCommand()
         if (command == "HEAT_TEST=STATUS")
         {
             Serial.println("STATUS:" + getHeatTestStatusFields() + idSuffix);
+            return;
+        }
+
+        // ------------------------------------------------------------ pH regulation by the CO2 setpoint
+        if (command == "PH_CO2=ON" || command == "PH_CO2=OFF")
+        {
+            setPhCO2RegulationEnabled(command == "PH_CO2=ON");
+            Serial.println("OK:" + command + idSuffix);
+            Serial.println("STATUS:" + getPhCO2StatusFields() + idSuffix);
+            return;
+        }
+        if (command == "PH_CO2=STATUS")
+        {
+            Serial.println("STATUS:" + getPhCO2StatusFields() + idSuffix);
+            return;
+        }
+        if (command.startsWith("PH_BAND="))
+        {
+            float newPhMin = NAN;
+            float newPhMax = NAN;
+            char trailing = 0;
+            if (sscanf(command.c_str(), "PH_BAND=%f,%f %c", &newPhMin, &newPhMax, &trailing) == 2 &&
+                setPhBand(newPhMin, newPhMax))
+            {
+                Serial.println("OK:" + command + idSuffix);
+                Serial.println("STATUS:" + getPhCO2StatusFields() + idSuffix);
+            }
+            else
+            {
+                Serial.println("ERR:PH_BAND:INVALID;FORMAT=PH_BAND=<min>,<max>;RANGE=5-9;MIN_WIDTH=0.05" + idSuffix);
+            }
             return;
         }
 

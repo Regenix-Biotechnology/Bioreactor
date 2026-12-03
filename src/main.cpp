@@ -2,6 +2,7 @@
 #include "serialReader.h"
 #include "test_conditions.h"
 #include "heat_test.h"
+#include "ph_co2_regulation.h"
 
 float puissnace_pompes;
 
@@ -394,6 +395,7 @@ void loop()
     reportDoCalibration();
     printBioreactorStateToSerial();
     updateTemperatureController();
+    updatePhCO2Regulation(); // pH -> CO2 setpoint correction (RUN only), before the chamber regulation
     updatePressureChamberController();
     updateLEDState();
     receiveSerialCommand();

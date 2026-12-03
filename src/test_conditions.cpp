@@ -150,7 +150,7 @@ eTestConditionStartResult startConditionTest(uint8_t firstStep)
         return TEST_COND_START_INVALID_STEP;
 
     savedO2Reference = pressureChamber.getO2Reference();
-    savedCO2Reference = pressureChamber.getCO2Reference();
+    savedCO2Reference = pressureChamber.getCO2BaseReference();
 
     const unsigned long now = millis();
     conditionTestActive = true;
