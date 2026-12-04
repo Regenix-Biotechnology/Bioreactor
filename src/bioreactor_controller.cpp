@@ -1,6 +1,7 @@
 #include "bioreactor_controller.h"
 #include "test_conditions.h"
 #include "heat_test.h"
+#include "ph_co2_regulation.h"
 #include "water_temperature.h"
 #include <math.h>
 
@@ -12,10 +13,11 @@ GMP251 co2Sensor(RS485_RX_PIN, RS485_TX_PIN, RS485_DE_PIN, Serial1);
 O2Sensor o2Sensor;
 DriveTmc5041 driveStepper1(&SPI, SPI_CS_DRV_1_PIN);
 DriveTmc5041 driveStepper3(&SPI, SPI_CS_DRV_3_PIN);
-StepperMotor approvPump(&driveStepper3, MOTOR_2, StepperMotor::ML_PER_REV_6_ROLLERS);
-StepperMotor cultureChamberPump2(&driveStepper1, MOTOR_2, StepperMotor::ML_PER_REV_4_ROLLERS);
-StepperMotor circulationPump(&driveStepper3, MOTOR_1, StepperMotor::ML_PER_REV_6_ROLLERS);
-StepperMotor cultureChamberPump1(&driveStepper1, MOTOR_1, StepperMotor::ML_PER_REV_4_ROLLERS);
+// Calibration propre à chaque pompe (voir stepper_motor.h)
+StepperMotor approvPump(&driveStepper3, MOTOR_2, StepperMotor::APPROV_RPM_PER_ML_MIN);
+StepperMotor cultureChamberPump2(&driveStepper1, MOTOR_2, StepperMotor::CULTURE_2_RPM_PER_ML_MIN);
+StepperMotor circulationPump(&driveStepper3, MOTOR_1, StepperMotor::CIRCULATION_RPM_PER_ML_MIN);
+StepperMotor cultureChamberPump1(&driveStepper1, MOTOR_1, StepperMotor::CULTURE_1_RPM_PER_ML_MIN);
 SSR_Relay heater(HEATER_PIN);
 CO2Controller co2Controller;
 IOExpander ioExpander(&Wire);
@@ -47,6 +49,7 @@ static eSHT40Status airTemperatureStatus = SHT40_STATUS_NOT_INITIALISED;
 static unsigned long lastValidAirTemperatureTime = 0;
 static const char *lastCleaningErrorCode = "NONE";
 static float baseTemperatureReference = 37.0f;
+static constexpr float WATER_T_TOLERANCE_DEFAULT_C = 0.5f; // tolerance shown by the front when no culture range applies
 
 // Heater safety limits (used by setHeatersState)
 static constexpr float AIR_TEMP_MAX_C = 42.0f;         // heater cut if the air is hotter (protects the culture)
@@ -76,6 +79,37 @@ static void reportOutputFailure(const char *name, int channel)
 }
 static CultureSetpoints activeCultureSetpoints = {};
 static bool cultureSetpointsAvailable = false;
+
+// Vitesses des pompes appliquées en RUN (ml/min). Valeurs de secours tant que le front
+// n'a rien envoyé : mêmes valeurs d'usine que le front (50 / 10 / 20).
+struct RunPumpSpeeds
+{
+    float circulation;
+    float culture1;
+    float culture2;
+};
+static constexpr RunPumpSpeeds RUN_PUMP_SPEEDS_DEFAULT = {50.0f, 10.0f, 20.0f};
+static RunPumpSpeeds runPumpSpeeds = RUN_PUMP_SPEEDS_DEFAULT;
+
+static bool isValidPumpSpeed(float speed)
+{
+    return isfinite(speed) && speed >= 0.0f && speed <= PUMP_MAX_SPEED;
+}
+
+static bool isValidRunPumpSpeeds(const RunPumpSpeeds &speeds)
+{
+    return isValidPumpSpeed(speeds.circulation) && isValidPumpSpeed(speeds.culture1) && isValidPumpSpeed(speeds.culture2);
+}
+
+static bool storeRunPumpSpeeds(const RunPumpSpeeds &speeds)
+{
+    if (!isValidRunPumpSpeeds(speeds))
+        return false;
+    if (bioreactorParameter.putBytes("runPumps", &speeds, sizeof(speeds)) != sizeof(speeds))
+        return false;
+    runPumpSpeeds = speeds;
+    return true;
+}
 uint8_t testState = 0;
 unsigned long stateTimer;
 
@@ -487,6 +521,18 @@ static bool isValidCultureSetpoints(const CultureSetpoints &setpoints)
            setpoints.culturePump2Speed <= PUMP_MAX_SPEED;
 }
 
+/** @brief Water temperature tolerance (± around the setpoint): culture range if it applies, else 0.5 °C. */
+static float getWaterTemperatureTolerance()
+{
+    if (cultureSetpointsAvailable && isCultureTemperatureState(bioreactorState))
+    {
+        const float halfRange = (activeCultureSetpoints.temperatureMax - activeCultureSetpoints.temperatureMin) * 0.5f;
+        if (isfinite(halfRange) && halfRange > 0.0f)
+            return halfRange;
+    }
+    return WATER_T_TOLERANCE_DEFAULT_C;
+}
+
 void applyCultureTemperatureForCurrentState()
 {
     float reference = baseTemperatureReference;
@@ -798,6 +844,19 @@ void beginBioreactorPreferences()
     pressureChamber.setReferenceLevel(O2, dioxyg);
     co2Controller.setReferenceLevel(4.5f);
 
+    // Vitesses des pompes en RUN : dernière valeur reçue du front.
+    runPumpSpeeds = RUN_PUMP_SPEEDS_DEFAULT;
+    bool runPumpsLoaded = false;
+    if (bioreactorParameter.isKey("runPumps") && bioreactorParameter.getBytesLength("runPumps") == sizeof(RunPumpSpeeds))
+    {
+        RunPumpSpeeds stored;
+        if (bioreactorParameter.getBytes("runPumps", &stored, sizeof(stored)) == sizeof(stored) && isValidRunPumpSpeeds(stored))
+        {
+            runPumpSpeeds = stored;
+            runPumpsLoaded = true;
+        }
+    }
+
     cultureSetpointsAvailable = false;
     if (bioreactorParameter.isKey("cultureCfg"))
     {
@@ -809,6 +868,11 @@ void beginBioreactorPreferences()
         {
             activeCultureSetpoints = storedSetpoints;
             cultureSetpointsAvailable = true;
+            // Ancien firmware : les vitesses n'étaient gardées que dans la culture enregistrée.
+            if (!runPumpsLoaded)
+                storeRunPumpSpeeds({storedSetpoints.circulationPumpSpeed,
+                                    storedSetpoints.culturePump1Speed,
+                                    storedSetpoints.culturePump2Speed});
         }
         else
         {
@@ -830,6 +894,7 @@ void beginBioreactorPreferences()
     // Resume a condition test interrupted by a reboot (only if we restart in TEST)
     restoreConditionTestAfterBoot();
     restoreHeatTestAfterBoot();
+    beginPhCO2Regulation();
 }
 
 eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints)
@@ -844,6 +909,9 @@ eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints)
 
     activeCultureSetpoints = setpoints;
     cultureSetpointsAvailable = true;
+    // Les vitesses de la culture lancée deviennent les vitesses appliquées en RUN.
+    if (!storeRunPumpSpeeds({setpoints.circulationPumpSpeed, setpoints.culturePump1Speed, setpoints.culturePump2Speed}))
+        return eCultureSetpointResult::STORAGE_FAILURE;
     applyCultureTemperatureForCurrentState();
     return eCultureSetpointResult::ACCEPTED;
 }
@@ -864,13 +932,29 @@ bool getRunCulturePumpSpeeds(
     float &culturePump1Speed,
     float &culturePump2Speed)
 {
-    if (bioreactorState != eBioreactorState::RUN || !cultureSetpointsAvailable)
+    if (bioreactorState != eBioreactorState::RUN)
         return false;
 
-    circulationSpeed = activeCultureSetpoints.circulationPumpSpeed;
-    culturePump1Speed = activeCultureSetpoints.culturePump1Speed;
-    culturePump2Speed = activeCultureSetpoints.culturePump2Speed;
+    circulationSpeed = runPumpSpeeds.circulation;
+    culturePump1Speed = runPumpSpeeds.culture1;
+    culturePump2Speed = runPumpSpeeds.culture2;
     return true;
+}
+
+/**
+ * @brief Vitesses des pompes en RUN envoyées par le front (RUN_PUMPS=), autorisées dans tous les états.
+ * En RUN, elles s'appliquent au tour de boucle suivant. Sauvegardées : gardées après un redémarrage.
+ */
+bool setRunPumpSpeeds(float circulationSpeed, float culturePump1Speed, float culturePump2Speed)
+{
+    return storeRunPumpSpeeds({circulationSpeed, culturePump1Speed, culturePump2Speed});
+}
+
+String getRunPumpSpeedsFields()
+{
+    return "CIRCULATION=" + String(runPumpSpeeds.circulation, 0) +
+           ";CULTURE_PUMP_1=" + String(runPumpSpeeds.culture1, 0) +
+           ";CULTURE_PUMP_2=" + String(runPumpSpeeds.culture2, 0);
 }
 
 /**
@@ -879,11 +963,8 @@ bool getRunCulturePumpSpeeds(
  */
 void getConfiguredCulturePumpSpeeds(float &culturePump1Speed, float &culturePump2Speed)
 {
-    if (!cultureSetpointsAvailable)
-        return;
-
-    culturePump1Speed = activeCultureSetpoints.culturePump1Speed;
-    culturePump2Speed = activeCultureSetpoints.culturePump2Speed;
+    culturePump1Speed = runPumpSpeeds.culture1;
+    culturePump2Speed = runPumpSpeeds.culture2;
 }
 
 /**
@@ -1365,6 +1446,8 @@ void printBioreactorStateToSerial()
         Serial.print(tempSensor.getTemperatureC(), 2);
         Serial.print(";WATER_T_SP_C=");
         Serial.print(String(temperatureController.getReferenceTemperature()));
+        Serial.print(";WATER_T_TOL_C=");
+        Serial.print(getWaterTemperatureTolerance(), 2);
         Serial.print(";HEATER_PCT=");
         Serial.print(String(temperatureController.getHeaterPower()));
         Serial.print(";AIR_T_C=");
@@ -1377,12 +1460,20 @@ void printBioreactorStateToSerial()
         Serial.print(co2Concentration, 0);
         Serial.print(";CH_CO2_SP_PPM=");
         Serial.print(String(pressureChamber.getCO2Reference()));
+        Serial.print(";CH_CO2_TOL_PPM=");
+        Serial.print(pressureChamber.getCO2Tolerance(), 0);
+        Serial.print(";CH_CO2_BASE_SP_PPM=");
+        Serial.print(pressureChamber.getCO2BaseReference(), 0);
+        Serial.print(";CO2_PH_TRIM_PPM=");
+        Serial.print(pressureChamber.getCO2Trim(), 0);
         Serial.print(";CH_CO2_VALID=");
         Serial.print(chamberCO2Valid ? "1" : "0");
         Serial.print(";CH_O2_PCT=");
         Serial.print(o2Concentration, 2);
         Serial.print(";CH_O2_SP_PCT=");
         Serial.print(String(pressureChamber.getO2Reference()));
+        Serial.print(";CH_O2_TOL_PCT=");
+        Serial.print(pressureChamber.getO2Tolerance(), 1);
         Serial.print(";CH_O2_VALID=");
         Serial.print(chamberO2Valid ? "1" : "0");
         Serial.print(";BIO_AIR_CO2_PCT=");
@@ -1392,7 +1483,19 @@ void printBioreactorStateToSerial()
         Serial.print(";TEST_COND_STEP=");
         Serial.print(getConditionTestStep());
         Serial.print(";HEAT_TEST_STEP=");
-        Serial.println(getHeatTestStep());
+        Serial.print(getHeatTestStep());
+        Serial.print(";RUN_CIRC_PUMP=");
+        Serial.print(runPumpSpeeds.circulation, 0);
+        Serial.print(";RUN_CULTURE_PUMP_1=");
+        Serial.print(runPumpSpeeds.culture1, 0);
+        Serial.print(";RUN_CULTURE_PUMP_2=");
+        Serial.print(runPumpSpeeds.culture2, 0);
+        Serial.print(";PH_MIN=");
+        Serial.print(getPhMin(), 2);
+        Serial.print(";PH_MAX=");
+        Serial.print(getPhMax(), 2);
+        Serial.print(";PH_CO2=");
+        Serial.println(isPhCO2RegulationEnabled() ? "1" : "0");
 
         Serial.println("> Bioreactor State: " + String(static_cast<int>(bioreactorState)));
         // Serial.println("> Water Temperature (°C): " + String(tempSensor.getTemperatureC()));
@@ -1400,7 +1503,9 @@ void printBioreactorStateToSerial()
         // Serial.println("> Air Humidity (%RH): " + String(sht40.getLastHumidity()));
         Serial.println("> Heater Power (%): " + String(temperatureController.getHeaterPower()));
         Serial.println("> CO2 Concentration (ppm): " + String(co2Concentration));
-        Serial.println("> CO2 Reference (ppm): " + String(pressureChamber.getCO2Reference()));
+        Serial.println("> CO2 Reference (ppm): " + String(pressureChamber.getCO2BaseReference())); // base setpoint (front Settings)
+        Serial.println("> CO2 pH trim (ppm): " + String(pressureChamber.getCO2Trim()) +
+                       " -> applied " + String(pressureChamber.getCO2Reference()));
         Serial.println("> O2 Concentration (%): " + String(o2Concentration));
         Serial.println("> O2 Reference (%): " + String(pressureChamber.getO2Reference()));
         Serial.println("> O2 status: " + String(o2Sensor.getStatus()));

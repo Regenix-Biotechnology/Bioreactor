@@ -32,11 +32,11 @@ const uint32_t StepperMotor::SET_SPEED_CONFIG_MSG_DATA_LIST[CONFIG_MSG_SIZE] = {
  * @param drive_handle TMC5041 drive
  * @param motorName eMotorName to use for this motor name
  */
-StepperMotor::StepperMotor(DriveTmc5041 *drive_handle, eMotorName motorName, float mlPerRev)
-    : _drive_handle(drive_handle),
+StepperMotor::StepperMotor(DriveTmc5041 *drive_handle, eMotorName motorName, float rpmPerMlMin)
+    : _rpmPerMlMin(rpmPerMlMin),
+      _drive_handle(drive_handle),
       _motorName(motorName),
-      _isInit(false),
-      _mlPerRev(mlPerRev)
+      _isInit(false)
 {
 }
 
@@ -89,7 +89,8 @@ eMotorStatus StepperMotor::setSpeed(float speed, uint16_t microStep)
         speed = fabsf(speed);
     }
     _drive_handle->tmc_write(MOTOR_DRV_IHOLD_IRUN_ADDR[_motorName], torque);
-    uint32_t real_speed = static_cast<uint32_t>(fabsf(speed) * ML_PER_MIN_TO_REG);
+    // ml/min -> tr/min (calibration de cette pompe) -> registre du driver
+    uint32_t real_speed = static_cast<uint32_t>(fabsf(speed) * _rpmPerMlMin * RPM_TO_REG);
     _drive_handle->tmc_write(MOTOR_DRV_SET_SPEED_ADDR[_motorName], real_speed);
     _drive_handle->tmc_write(MOTOR_DRV_SET_MODE_ADDR[_motorName], direction);
     return MOTOR_STATUS_OK;
