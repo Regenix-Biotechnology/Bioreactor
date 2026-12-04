@@ -33,8 +33,8 @@ public:
     // Calibrations mesurées le 2026-12-03 par pesée sur 5 min, tuyaux d'origine.
     static constexpr float CIRCULATION_RPM_PER_ML_MIN = 1.124f; // tête 4 rouleaux : 50 ml/min demandés -> 82,4 mesurés avec 2.128
     static constexpr float APPROV_RPM_PER_ML_MIN = 1.124f;      // tête 4 rouleaux, non mesurée : même valeur que la circulation (à vérifier)
-    static constexpr float CULTURE_1_RPM_PER_ML_MIN = 2.843f;   // tête 6 rouleaux : 10 ml/min demandés -> 9,20 mesurés avec 2.128
-    static constexpr float CULTURE_2_RPM_PER_ML_MIN = 2.228f;   // tête 6 rouleaux : 20 ml/min demandés -> 20,53 mesurés avec 2.128
+    static constexpr float CULTURE_1_RPM_PER_ML_MIN = 2.356f;   // tête 6 rouleaux : 10 ml/min demandés -> 9,20 mesurés avec 2.128
+    static constexpr float CULTURE_2_RPM_PER_ML_MIN = 2.263f;   // tête 6 rouleaux : 20 ml/min demandés -> 20,53 mesurés avec 2.128
 
     eMotorStatus begin();
     eMotorStatus setSpeed(float speed, uint16_t microStep);
