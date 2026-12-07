@@ -3,6 +3,7 @@
 #include "test_conditions.h"
 #include "heat_test.h"
 #include "ph_co2_regulation.h"
+#include "alarm_monitor.h"
 
 float puissnace_pompes;
 
@@ -112,7 +113,8 @@ void loop()
     {
         // start when user sent command
         setFansState(ON, ON, ON, ON, ON, ON, ON);
-        float circulationSpeed = 100.0f;
+        // Vitesses envoyées par le front (culture lancée ou paramètres) ; ces valeurs ne servent qu'en secours.
+        float circulationSpeed = 50.0f;
         float culturePump1Speed = 10.0f; // channel
         float culturePump2Speed = 20.0f; // bain
         getRunCulturePumpSpeeds(circulationSpeed, culturePump1Speed, culturePump2Speed);
@@ -397,6 +399,7 @@ void loop()
     updateTemperatureController();
     updatePhCO2Regulation(); // pH -> CO2 setpoint correction (RUN only), before the chamber regulation
     updatePressureChamberController();
+    updateAlarmMonitor(); // alarms / warnings (front banner + LEDs), before the LEDs
     updateLEDState();
     receiveSerialCommand();
     updateCO2Controller();

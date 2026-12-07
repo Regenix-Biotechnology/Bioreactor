@@ -34,9 +34,9 @@ PressureChamberController::PressureChamberController()
       co2PulseEvalPending(false),
       co2AtLastPulse(0.0f),
       co2LastPulseMs(0),
-      o2MinRef(O2_REF - O2_DEAD_ZONE),
+      o2MinRef(O2_REF - O2_INJECT_BELOW),
       o2MaxRef(O2_REF + O2_DEAD_ZONE),
-      co2MinRef(CO2_REF - CO2_DEAD_ZONE),
+      co2MinRef(CO2_REF - CO2_INJECT_BELOW),
       co2MaxRef(CO2_REF + CO2_DEAD_ZONE),
       co2Ref(CO2_REF),
       co2BaseRef(CO2_REF),
@@ -409,11 +409,11 @@ float PressureChamberController::getCO2BaseReference() const
     return this->co2BaseRef;
 }
 
-/** @brief Consigne effective = base + correction pH, bornes = consigne ± zone morte. */
+/** @brief Consigne effective = base + correction pH ; injection sous consigne - CO2_INJECT_BELOW, purge au-dessus de consigne + zone morte. */
 void PressureChamberController::applyCO2Reference()
 {
     this->co2Ref = this->co2BaseRef + this->co2Trim;
-    this->co2MinRef = this->co2Ref - CO2_DEAD_ZONE;
+    this->co2MinRef = this->co2Ref - CO2_INJECT_BELOW;
     this->co2MaxRef = this->co2Ref + CO2_DEAD_ZONE;
 }
 
@@ -438,7 +438,7 @@ void PressureChamberController::setReferenceLevel(eValves Valve, float Reference
     {
     case O2:
         this->o2Ref = ReferenceLevel;
-        this->o2MinRef = ReferenceLevel - O2_DEAD_ZONE;
+        this->o2MinRef = ReferenceLevel - O2_INJECT_BELOW;
         this->o2MaxRef = ReferenceLevel + O2_DEAD_ZONE;
         break;
     case CO2:

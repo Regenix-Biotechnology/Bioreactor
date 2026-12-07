@@ -106,6 +106,15 @@ private:
     static constexpr float O2_DEAD_ZONE = 5.0f;      // points d'O2 (lecture brute)
     static constexpr float CO2_DEAD_ZONE = 15000.0f; // ppm (lecture brute) ; À TESTER : 175 ms n'a aucun effet, la marge est mince
 
+    // Seuils d'injection (2026-12-07). Les zones mortes ci-dessus restent la tolérance affichée et
+    // le seuil de purge à l'air (consigne + zone morte). On injecte plus tôt (consigne - seuil) :
+    // une impulsion minimale remonte d'environ +20 000 ppm CO2 / +6 points O2, la mesure oscillait
+    // entre le bas de la bande et la consigne, soit une moyenne trop basse (Phase 2_2 : CO2 -4 000 à
+    // -6 000 ppm, O2 -2 points). Remonter le seuil décale toute l'oscillation d'autant, sans dépasser
+    // le seuil de purge (pics ~ +10 000 ppm et ~ +3 points).
+    static constexpr float O2_INJECT_BELOW = 3.0f;      // points d'O2 sous la consigne (avant : 5)
+    static constexpr float CO2_INJECT_BELOW = 10000.0f; // ppm sous la consigne (avant : 15 000)
+
     // Conversions.
     static constexpr float PERCENT_TO_LITERS = 0.01 * V;
     static constexpr float PPM_TO_LITERS = 0.000001 * V;

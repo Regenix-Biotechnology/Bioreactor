@@ -3,6 +3,7 @@
 #include "heat_test.h"
 #include "ph_co2_regulation.h"
 #include "water_temperature.h"
+#include "alarm_monitor.h"
 #include <math.h>
 
 bool advancePressureChamberFlowTest(); // used by the FLOW_TEST AUTO mode (defined below)
@@ -41,7 +42,7 @@ unsigned long lastLEDUpdateTime = 0;
 unsigned long lastCO2UpdateValueTime = millis() + 2200; // 2 secondes (le capteur mesure toutes les 2 secondes)
 unsigned long lastCO2UpdateTime = millis() + 2200;      // 2 secondes (le capteur mesure toutes les 2 secondes)
 unsigned int TSTABILISATION = 5000;
-uint8_t lastLEDState = 0;
+static LedStatus lastLEDStatus;
 float CO2_Value = 0.0f;
 unsigned long lastMotorSetSpeedTime = 0;
 static float lastRequestedPumpSpeeds[4] = {NAN, NAN, NAN, NAN};
@@ -52,8 +53,7 @@ static float baseTemperatureReference = 37.0f;
 static constexpr float WATER_T_TOLERANCE_DEFAULT_C = 0.5f; // tolerance shown by the front when no culture range applies
 
 // Heater safety limits (used by setHeatersState)
-static constexpr float AIR_TEMP_MAX_C = 42.0f;         // heater cut if the air is hotter (protects the culture)
-static constexpr float WATER_OVERTEMP_MARGIN_C = 1.0f; // ERR:TEMP:OVERTEMP if water > setpoint + margin
+// AIR_TEMP_MAX_C and WATER_OVERTEMP_MARGIN_C are in bioreactor_controller.h (shared with alarm_monitor)
 static constexpr unsigned long SAFETY_PRINT_INTERVAL_MS = 60000UL;
 static unsigned long lastAirLimitPrintMs = 0;
 static unsigned long lastOvertempPrintMs = 0;
@@ -72,6 +72,7 @@ static void reportOutputFailure(const char *name, int channel)
             return;
         last = (now == 0) ? 1 : now;
     }
+    notifyOutputFailureForAlarms();
     Serial.print("ERR:IO:OUTPUT_FAILURE;OUTPUT=");
     Serial.print(name);
     Serial.print(";CHANNEL=");
@@ -522,7 +523,7 @@ static bool isValidCultureSetpoints(const CultureSetpoints &setpoints)
 }
 
 /** @brief Water temperature tolerance (± around the setpoint): culture range if it applies, else 0.5 °C. */
-static float getWaterTemperatureTolerance()
+float getWaterTemperatureTolerance()
 {
     if (cultureSetpointsAvailable && isCultureTemperatureState(bioreactorState))
     {
@@ -670,6 +671,7 @@ eCleaningCommandResult setCleaningCyclePhase(eCleaningCycle cycle, eBioreactorSt
     }
 
     lastCleaningErrorCode = "NONE";
+    clearLatchedAlarms(); // a new cleaning command acknowledges the previous cleaning error
     // While waiting for the water of the first rinse, the generic "water added" command
     // (CLEANING=RINSE,APPROV) starts the PRE_RINSE cycle.
     if (cycle == eCleaningCycle::RINSE && cleaningCycle == eCleaningCycle::PRE_RINSE)
@@ -762,6 +764,7 @@ void failCleaningSequence(const char *reason)
 void failCleaningSequence(const char *reason, eCleaningCycle cycle, eBioreactorState phase)
 {
     lastCleaningErrorCode = reason;
+    latchCleaningErrorAlarm(reason); // red LEDs + front banner until acknowledged (ALARM=ACK)
     bool safeOutputsApplied = setCleaningSafeOutputs();
     setBioreactorState((uint8_t)eBioreactorState::IDLE);
     Serial.println("EVENT:CLEANING:ERROR;CYCLE=" + String(cleaningCycleName(cycle)) +
@@ -1137,13 +1140,49 @@ void setHeatersState(bool heaterState)
 
 bool isCleaningTemperatureSafe()
 {
-    const unsigned long now = millis();
     // Water temperature from the selected source (Atlas or VisiFerm, see water_temperature.h)
     return isWaterTemperatureValid() &&
-           airTemperatureStatus == SHT40_STATUS_OK &&
-           lastValidAirTemperatureTime != 0 &&
-           now - lastValidAirTemperatureTime <= 3 * TEMPERATURE_CONTROLLER_UPDATE_INTERVAL &&
+           isAirTemperatureValid() &&
            isfinite(sht40.getLastTemperature());
+}
+
+// ---------------------------------------------------------------------------- sensor validity
+// Same rules as the ENV / SENSORS lines (used by the alarm monitor and the LEDs).
+
+bool isAirTemperatureValid()
+{
+    return airTemperatureStatus == SHT40_STATUS_OK &&
+           lastValidAirTemperatureTime != 0 &&
+           millis() - lastValidAirTemperatureTime <= 3 * TEMPERATURE_CONTROLLER_UPDATE_INTERVAL;
+}
+
+bool isPhReadingValid()
+{
+    const unsigned long phAgeMs = pHSensor.getAgeMs();
+    return pHSensor.getStatus() == ATLAS_STATUS_OK &&
+           phAgeMs != 0xFFFFFFFFUL &&
+           phAgeMs <= 15000UL;
+}
+
+bool isDoReadingValid()
+{
+    // WAITING_RESPONSE is a normal transient state between two polls: the age check
+    // (5 s max) is what detects a sensor that really stopped answering.
+    const uint32_t doLastReadMs = dissolvedOxygenSensor.getLastReadMs();
+    const eVisiFermStatus doStatus = dissolvedOxygenSensor.getStatus();
+    return (doStatus == VISIFERM_STATUS_OK || doStatus == VISIFERM_STATUS_WAITING_RESPONSE) &&
+           doLastReadMs != 0 &&
+           millis() - doLastReadMs <= 5000UL;
+}
+
+bool isChamberO2Valid()
+{
+    return o2Sensor.getStatus() == O2_SENSOR_STATUS_OK && isfinite(o2Sensor.getO2());
+}
+
+bool isChamberCO2Valid()
+{
+    return co2Sensor.getStatus() == GMP_251_STATUS_OK && isfinite(co2Sensor.getCO2());
 }
 
 /**
@@ -1388,17 +1427,8 @@ void printBioreactorStateToSerial()
         const unsigned long phAgeMs = pHSensor.getAgeMs();
         const uint32_t doLastReadMs = dissolvedOxygenSensor.getLastReadMs();
         const unsigned long doAgeMs = doLastReadMs == 0 ? 0xFFFFFFFFUL : now - doLastReadMs;
-        const bool phValid =
-            pHSensor.getStatus() == ATLAS_STATUS_OK &&
-            phAgeMs != 0xFFFFFFFFUL &&
-            phAgeMs <= 15000UL;
-        // WAITING_RESPONSE is a normal transient state between two polls: the age check
-        // (5 s max) is what detects a sensor that really stopped answering.
-        const eVisiFermStatus doStatus = dissolvedOxygenSensor.getStatus();
-        const bool doValid =
-            (doStatus == VISIFERM_STATUS_OK || doStatus == VISIFERM_STATUS_WAITING_RESPONSE) &&
-            doLastReadMs != 0 &&
-            doAgeMs <= 5000UL;
+        const bool phValid = isPhReadingValid();
+        const bool doValid = isDoReadingValid();
 
         Serial.print("SENSORS;PH=");
         Serial.print(pHSensor.getPH(), 2);
@@ -1427,12 +1457,9 @@ void printBioreactorStateToSerial()
         // Water temperature = selected source (Atlas or VisiFerm), Atlas raw value printed separately
         const float waterTemperature = getWaterTemperature();
         const bool waterTempValid = isWaterTemperatureValid();
-        const bool airValid =
-            airTemperatureStatus == SHT40_STATUS_OK &&
-            lastValidAirTemperatureTime != 0 &&
-            now - lastValidAirTemperatureTime <= 3 * TEMPERATURE_CONTROLLER_UPDATE_INTERVAL;
-        const bool chamberO2Valid = o2Sensor.getStatus() == O2_SENSOR_STATUS_OK && isfinite(o2Concentration);
-        const bool chamberCO2Valid = co2Sensor.getStatus() == GMP_251_STATUS_OK && isfinite(co2Concentration);
+        const bool airValid = isAirTemperatureValid();
+        const bool chamberO2Valid = isChamberO2Valid();
+        const bool chamberCO2Valid = isChamberCO2Valid();
 
         Serial.print("ENV;STATE=");
         Serial.print(static_cast<int>(bioreactorState));
@@ -1495,7 +1522,9 @@ void printBioreactorStateToSerial()
         Serial.print(";PH_MAX=");
         Serial.print(getPhMax(), 2);
         Serial.print(";PH_CO2=");
-        Serial.println(isPhCO2RegulationEnabled() ? "1" : "0");
+        Serial.print(isPhCO2RegulationEnabled() ? "1" : "0");
+        Serial.print(";");
+        Serial.println(getAlarmFields()); // ALARMS=...;WARNINGS=... (NONE if empty)
 
         Serial.println("> Bioreactor State: " + String(static_cast<int>(bioreactorState)));
         // Serial.println("> Water Temperature (°C): " + String(tempSensor.getTemperatureC()));
@@ -1534,21 +1563,124 @@ void updateSensors()
     tempSensor.update();
 }
 
+// ---------------------------------------------------------------------------- LEDs
+// The LEDs are driven by the Arduino (Arduino_LED repo) through I2C, see ledI2C.h.
+
+/** @brief Index of the current cleaning step (0..8): PRE_RINSE, DETERGENT, RINSE x APPROV, CIRCULATION, RETURN. */
+static int cleaningStepIndex()
+{
+    int cycle = -1;
+    switch (cleaningCycle)
+    {
+    case eCleaningCycle::PRE_RINSE:
+        cycle = 0;
+        break;
+    case eCleaningCycle::DETERGENT:
+        cycle = 1;
+        break;
+    case eCleaningCycle::RINSE:
+        cycle = 2;
+        break;
+    default:
+        return -1;
+    }
+    switch (bioreactorState)
+    {
+    case eBioreactorState::CLEANING_APPROV:
+        return cycle * 3;
+    case eBioreactorState::CLEANING_CIRCULATION:
+        return cycle * 3 + 1;
+    case eBioreactorState::CLEANING_RETURN:
+        return cycle * 3 + 2;
+    default:
+        return -1;
+    }
+}
+
+/** @brief Progress 0..100 shown by the LEDs, or LED_NO_PROGRESS. */
+static uint8_t computeLedProgress(eLedMode mode)
+{
+    const auto percent = [](unsigned int done, unsigned int total) -> uint8_t
+    {
+        if (total == 0)
+            return LED_NO_PROGRESS;
+        const unsigned int value = done * 100U / total;
+        return static_cast<uint8_t>(value > 100U ? 100U : value);
+    };
+
+    if (mode == eLedMode::TEST)
+    {
+        // Step k of n -> k/n of the strip lit (step 3/9 -> one third).
+        if (isConditionTestActive())
+            return percent(getConditionTestStep(), TEST_CONDITION_COUNT);
+        if (isHeatTestActive())
+            return percent(getHeatTestStep(), HEAT_TEST_STEP_COUNT);
+        return LED_NO_PROGRESS;
+    }
+    if (mode == eLedMode::CLEANING)
+    {
+        const int step = cleaningStepIndex();
+        return step < 0 ? LED_NO_PROGRESS : percent(step + 1, 9);
+    }
+    if (mode == eLedMode::CLEANING_WAIT)
+    {
+        // Steps already done: 0 before the pre-rinse, 3 before the detergent, 6 before the rinse.
+        if (bioreactorState == eBioreactorState::CLEANING_WAITING_DETERGENT)
+            return percent(3, 9);
+        return percent(cleaningCycle == eCleaningCycle::DETERGENT ? 6 : 0, 9);
+    }
+    return LED_NO_PROGRESS;
+}
+
+static eLedMode computeLedMode()
+{
+    switch (bioreactorState)
+    {
+    case eBioreactorState::RUN:
+        return eLedMode::RUN;
+    case eBioreactorState::APPROV:
+    case eBioreactorState::PREPARE:
+    case eBioreactorState::MEDIA_CHANGE_TRASH:
+    case eBioreactorState::MEDIA_CHANGE_APPROV:
+        return eLedMode::PROCESS;
+    case eBioreactorState::TEST:
+        return eLedMode::TEST;
+    case eBioreactorState::CLEANING_APPROV:
+    case eBioreactorState::CLEANING_CIRCULATION:
+    case eBioreactorState::CLEANING_RETURN:
+        return eLedMode::CLEANING;
+    case eBioreactorState::CLEANING_WAITING_WATER:
+    case eBioreactorState::CLEANING_WAITING_DETERGENT:
+        return eLedMode::CLEANING_WAIT;
+    case eBioreactorState::ASSEMBLY:
+        return eLedMode::ASSEMBLY;
+    case eBioreactorState::CELL_RETURN:
+    case eBioreactorState::TRASH:
+        return eLedMode::END;
+    case eBioreactorState::IDLE:
+    default:
+        return eLedMode::IDLE;
+    }
+}
+
 /**
- * @brief Update the LED state. Must be called in the main loop.
+ * @brief Update the LEDs. Must be called in the main loop, after updateAlarmMonitor().
  *
- * Currently, the LED only indicates if the door is open or closed but more states can be added later (ex: error state).
+ * Sent at each change (fast response) and at least every LED_UPDATE_INTERVAL (the Arduino shows a
+ * "link lost" pattern if it receives nothing for a few seconds).
  */
 void updateLEDState()
 {
-    bool isDoorOpen = limitSwitch.getDoorState();
-    eLedState ledState = isDoorOpen ? LED_STATE_DOOR_OPEN : LED_STATE_IDLE;
+    LedStatus status;
+    status.doorOpen = limitSwitch.getDoorState();
+    status.mode = computeLedMode();
+    status.alarmLevel = static_cast<uint8_t>(getAlarmLevel());
+    status.progress = computeLedProgress(status.mode);
 
-    // Update the LED at each change for fast response and at every LED_UPDATE_INTERVAL to ensure periodic updates
-    if (ledState != lastLEDState || (millis() - lastLEDUpdateTime) > LED_UPDATE_INTERVAL)
+    if (status != lastLEDStatus || (millis() - lastLEDUpdateTime) > LED_UPDATE_INTERVAL)
     {
-        lastLEDState = ledState;
-        ledI2C.sendState(ledState);
+        lastLEDStatus = status;
+        ledI2C.sendStatus(status);
         lastLEDUpdateTime = millis();
     }
 }

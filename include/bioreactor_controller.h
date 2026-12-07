@@ -64,6 +64,24 @@ void updateCO2Controller();
 eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints);
 bool setBaseTemperatureReference(float temperature);
 bool getRunCulturePumpSpeeds(float &circulationSpeed, float &culturePump1Speed, float &culturePump2Speed);
+// Vitesses des pompes en RUN : toujours les dernières envoyées par le front
+// (lancement d'une culture ou RUN_PUMPS= depuis les paramètres), sauvegardées en mémoire.
+bool setRunPumpSpeeds(float circulationSpeed, float culturePump1Speed, float culturePump2Speed);
+String getRunPumpSpeedsFields();
 void applyCultureTemperatureForCurrentState();
+
+// Heater safety limits (setHeatersState) and alarms (alarm_monitor)
+static constexpr float AIR_TEMP_MAX_C = 42.0f;         // heater cut if the air is hotter (protects the culture)
+static constexpr float WATER_OVERTEMP_MARGIN_C = 1.0f; // ERR:TEMP:OVERTEMP if water > setpoint + margin
+
+// Water temperature tolerance (± around the setpoint): culture range if it applies, else 0.5 °C.
+float getWaterTemperatureTolerance();
+
+// Sensor validity, same rules as the ENV / SENSORS lines.
+bool isAirTemperatureValid();
+bool isPhReadingValid();
+bool isDoReadingValid();
+bool isChamberO2Valid();
+bool isChamberCO2Valid();
 
 #endif

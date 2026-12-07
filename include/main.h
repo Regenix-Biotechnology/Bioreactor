@@ -39,6 +39,7 @@ extern VisiFermRS485 dissolvedOxygenSensor;
 extern AtlasPHSensor pHSensor;
 extern AtlasTempSensor tempSensor;
 extern GMP251 co2Sensor;
+extern O2Sensor o2Sensor;
 extern LimitSwitch limitSwitch;
 extern LedI2C ledI2C;
 extern Preferences bioreactorParameter;

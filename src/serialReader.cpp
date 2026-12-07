@@ -3,6 +3,7 @@
 #include "test_conditions.h"
 #include "heat_test.h"
 #include "ph_co2_regulation.h"
+#include "alarm_monitor.h"
 #include <stdlib.h>
 #include <math.h>
 
@@ -173,6 +174,8 @@ static void printStatusSnapshot(bool hasId, uint32_t id)
     Serial.println("STATUS:" + getConditionTestStatusFields() + suffix);
     Serial.println("STATUS:" + getHeatTestStatusFields() + suffix);
     Serial.println("STATUS:" + getPhCO2StatusFields() + suffix);
+    Serial.println("STATUS:RUN_PUMPS;" + getRunPumpSpeedsFields() + suffix);
+    Serial.println("STATUS:ALARM;" + getAlarmFields() + suffix);
 }
 
 static bool parseStateName(const String &name, eBioreactorState &state)
@@ -639,6 +642,42 @@ void receiveSerialCommand()
                     phaseName,
                     hasId,
                     commandId);
+            return;
+        }
+
+        // ------------------------------------------------------------ alarms (see alarm_monitor.h)
+        if (command == "ALARM=STATUS")
+        {
+            Serial.println("STATUS:ALARM;" + getAlarmFields() + idSuffix);
+            return;
+        }
+        if (command == "ALARM=ACK")
+        {
+            clearLatchedAlarms();
+            Serial.println("OK:ALARM=ACK;" + getAlarmFields() + idSuffix);
+            return;
+        }
+
+        // ------------------------------------------------------------ pump speeds applied in RUN
+        if (command == "RUN_PUMPS=STATUS")
+        {
+            Serial.println("STATUS:RUN_PUMPS;" + getRunPumpSpeedsFields() + idSuffix);
+            return;
+        }
+        if (command.startsWith("RUN_PUMPS="))
+        {
+            float speeds[3] = {NAN, NAN, NAN};
+            char trailing = 0;
+            if (sscanf(command.c_str(), "RUN_PUMPS=%f,%f,%f %c", &speeds[0], &speeds[1], &speeds[2], &trailing) == 3 &&
+                setRunPumpSpeeds(speeds[0], speeds[1], speeds[2]))
+            {
+                Serial.println("OK:RUN_PUMPS;" + getRunPumpSpeedsFields() + idSuffix);
+            }
+            else
+            {
+                Serial.println("ERR:RUN_PUMPS:INVALID;FORMAT=RUN_PUMPS=<circulation>,<culture1>,<culture2>;RANGE=0-" +
+                               String(PUMP_MAX_SPEED) + idSuffix);
+            }
             return;
         }
 
