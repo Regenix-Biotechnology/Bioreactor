@@ -1,3 +1,4 @@
+// Alarms and warnings of the bioreactor: list, levels and delays in alarm_monitor.h.
 #include "alarm_monitor.h"
 #include "main.h"
 #include "water_temperature.h"
@@ -10,6 +11,7 @@ static constexpr unsigned long ALARM_UPDATE_INTERVAL_MS = 1000UL;
 static constexpr unsigned long ALARM_CLEAR_DELAY_MS = 30000UL; // condition false for 30 s -> cleared
 static constexpr unsigned long IO_FAILURE_HOLD_MS = 60000UL;   // IO_OUTPUT_FAILURE stays 1 min after the last failure
 
+/** One rule = one code; the condition is evaluated every second by evaluateConditions(). */
 struct AlarmRule
 {
     const char *code;
@@ -38,6 +40,9 @@ enum AlarmIndex : uint8_t
     RULE_COUNT
 };
 
+// Same order as AlarmIndex. Columns: code, level, delay before activation, then runtime state.
+// To add a rule: new AlarmIndex entry, new line here, its condition in evaluateConditions(), and
+// its message in the front (AlarmBanner.vue + fr.js) and in the demo simulator.
 static AlarmRule rules[RULE_COUNT] = {
     {"WATER_OVERTEMP", eAlarmLevel::ALARM, 60000UL, false, 0, 0, false},
     {"AIR_OVERTEMP", eAlarmLevel::ALARM, 10000UL, false, 0, 0, false},
@@ -53,6 +58,8 @@ static AlarmRule rules[RULE_COUNT] = {
     {"AIR_CO2_FAULT", eAlarmLevel::WARNING, 0UL, false, 0, 0, false},
 };
 
+// CLEANING_ERROR is not a rule: it is latched by failCleaningSequence() and only cleared by
+// ALARM=ACK or a new cleaning command.
 static bool cleaningErrorLatched = false;
 static String cleaningErrorReason;
 static unsigned long lastOutputFailureMs = 0;
@@ -96,12 +103,14 @@ static bool isGasRegulatedState(eBioreactorState state)
     return state == eBioreactorState::RUN;
 }
 
+/** @brief |value - setpoint| > tolerance, false if one of them is not a number (no reading). */
 static bool outsideBand(float value, float setpoint, float tolerance)
 {
     return isfinite(value) && isfinite(setpoint) && isfinite(tolerance) &&
            fabsf(value - setpoint) > tolerance;
 }
 
+/** @brief Instantaneous condition of every rule (before the activation delay / clear delay). */
 static void evaluateConditions(bool conditions[RULE_COUNT], unsigned long now)
 {
     const eBioreactorState state = bioreactorState;
@@ -141,6 +150,10 @@ static void evaluateConditions(bool conditions[RULE_COUNT], unsigned long now)
     conditions[AIR_CO2_FAULT] = co2Controller.isFaulted();
 }
 
+/**
+ * @brief Every second: evaluate the conditions, activate a rule whose condition has been true for
+ * its delay (EVENT:ALARM:ON), clear it when the condition has been false for 30 s (EVENT:ALARM:OFF).
+ */
 void updateAlarmMonitor()
 {
     const unsigned long now = millis();
@@ -183,6 +196,7 @@ void updateAlarmMonitor()
     }
 }
 
+/** @brief Highest active level (sent to the LED Arduino). */
 eAlarmLevel getAlarmLevel()
 {
     eAlarmLevel level = cleaningErrorLatched ? eAlarmLevel::ALARM : eAlarmLevel::NONE;
@@ -194,6 +208,7 @@ eAlarmLevel getAlarmLevel()
     return level;
 }
 
+/** @brief Comma-separated active codes of one level, "NONE" if there is none. */
 static String codesForLevel(eAlarmLevel level)
 {
     String codes;
@@ -210,11 +225,13 @@ static String codesForLevel(eAlarmLevel level)
     return codes.length() > 0 ? codes : String("NONE");
 }
 
+/** @brief "ALARMS=..;WARNINGS=.." for the ENV line and ALARM=STATUS. */
 String getAlarmFields()
 {
     return "ALARMS=" + codesForLevel(eAlarmLevel::ALARM) + ";WARNINGS=" + codesForLevel(eAlarmLevel::WARNING);
 }
 
+/** @brief Latch CLEANING_ERROR (called by failCleaningSequence). */
 void latchCleaningErrorAlarm(const char *reason)
 {
     cleaningErrorReason = reason != nullptr ? reason : "UNKNOWN";
@@ -225,6 +242,7 @@ void latchCleaningErrorAlarm(const char *reason)
     }
 }
 
+/** @brief ALARM=ACK or new cleaning command: clear CLEANING_ERROR. */
 void clearLatchedAlarms()
 {
     if (cleaningErrorLatched)
@@ -234,6 +252,7 @@ void clearLatchedAlarms()
     }
 }
 
+/** @brief Called at each output failure: IO_OUTPUT_FAILURE stays active 1 min after the last one. */
 void notifyOutputFailureForAlarms()
 {
     const unsigned long now = millis();

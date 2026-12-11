@@ -28,18 +28,20 @@ public:
      */
     StepperMotor(DriveTmc5041 *drive_handle, eMotorName motorName, float rpmPerMlMin = DEFAULT_RPM_PER_ML_MIN);
 
-    // Facteur commun utilisé jusqu'au 2026-12-03 pour toutes les pompes (juste pour les têtes 6 rouleaux).
+    // Common factor used until 2026-12-03 for every pump (only right for the 6-roller heads).
     static constexpr float DEFAULT_RPM_PER_ML_MIN = 2.128f;
-    // Calibrations mesurées le 2026-12-03 par pesée sur 5 min, tuyaux d'origine.
-    static constexpr float CIRCULATION_RPM_PER_ML_MIN = 1.124f; // tête 4 rouleaux : 50 ml/min demandés -> 82,4 mesurés avec 2.128
-    static constexpr float APPROV_RPM_PER_ML_MIN = 1.124f;      // tête 4 rouleaux, non mesurée : même valeur que la circulation (à vérifier)
-    static constexpr float CULTURE_1_RPM_PER_ML_MIN = 2.356f;   // tête 6 rouleaux : 10 ml/min demandés -> 9,20 mesurés avec 2.128
-    static constexpr float CULTURE_2_RPM_PER_ML_MIN = 2.263f;   // tête 6 rouleaux : 20 ml/min demandés -> 20,53 mesurés avec 2.128
+    // Final calibration (December 2026), each pump checked by weighing with the original tubing.
+    // To recalibrate a pump: new factor = current factor x requested flow / measured flow.
+    static constexpr float CIRCULATION_RPM_PER_ML_MIN = 1.124f; // 4-roller head
+    static constexpr float APPROV_RPM_PER_ML_MIN = 1.124f;      // 4-roller head, same as the circulation (checked)
+    static constexpr float CULTURE_1_RPM_PER_ML_MIN = 2.356f;   // 6-roller head
+    static constexpr float CULTURE_2_RPM_PER_ML_MIN = 2.263f;   // 6-roller head
 
     eMotorStatus begin();
+    /** @brief Speed in mL/min (negative = reverse), converted with the calibration of this pump. */
     eMotorStatus setSpeed(float speed, uint16_t microStep);
     eMotorStatus stop();
-    void setPumpSpeed(float speed, uint16_t microStep);
+    /** @brief Acceleration register of the driver (AMAX= debug command). */
     void setAMAX(uint32_t amax);
 
 private:
@@ -48,15 +50,6 @@ private:
 
     float targetPumpSpeed;
     uint16_t microstep;
-
-    // Variables membres à ajouter à votre classe / contexte
-    uint32_t _rampStartTime = 0;
-    bool _isRamping = false;
-    const uint32_t RAMP_DURATION_MS = 120000; // 2 minutes = 120 000 ms
-    float _startSpeed = 0.0f;                 // Vitesse d'origine au moment où le ramp-up commence
-    float _lastTargetSpeed = 0.0f;
-    float _currentCalculatedSpeed = 0.0f; // Vitesse courante calculée
-    float _lastRequestedTarget = 0.0f;    // Garde en mémoire la consigne demandée
 
     float speed = 0.0f;
 

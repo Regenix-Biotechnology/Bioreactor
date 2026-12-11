@@ -1,3 +1,19 @@
+/**
+ * @file bioreactor_controller.cpp
+ * @brief Core of the firmware: global objects, outputs, sensors, telemetry and saved settings.
+ *
+ * Sections of this file:
+ *   - global objects (sensors, pump drivers, regulators) and variables;
+ *   - RUN pump speeds (RUN_PUMPS=) and culture setpoints (CULTURE=);
+ *   - gas flow calibration of the pressure chamber (FLOW_TEST, anonymous namespace);
+ *   - state changes (setBioreactorState) and cleaning sequence (cleaning_sequence.h for the rules);
+ *   - saved settings (beginBioreactorPreferences, NVS namespace "bioreactor");
+ *   - outputs: fans, process valves, chamber valves, pumps, heater (with safety limits);
+ *   - sensor validity (same rules as the ENV / SENSORS lines, used by the alarms and the LEDs);
+ *   - regulators update (temperature, pressure chamber), telemetry (ENV / SENSORS), LEDs,
+ *     enclosure CO2.
+ */
+
 #include "bioreactor_controller.h"
 #include "test_conditions.h"
 #include "heat_test.h"
@@ -32,6 +48,7 @@ LedI2C ledI2C(&Wire);
 Preferences bioreactorParameter;
 
 // Global variables
+// Real start-up state read from flash in beginBioreactorPreferences() (made safe by getSafeStartupState).
 eBioreactorState bioreactorState = eBioreactorState::TEST;
 eCleaningCycle cleaningCycle = eCleaningCycle::NONE;
 unsigned long lastTemperatureControllerTime = 0;
@@ -41,7 +58,6 @@ unsigned long lastPrintTime = 0;
 unsigned long lastLEDUpdateTime = 0;
 unsigned long lastCO2UpdateValueTime = millis() + 2200; // 2 secondes (le capteur mesure toutes les 2 secondes)
 unsigned long lastCO2UpdateTime = millis() + 2200;      // 2 secondes (le capteur mesure toutes les 2 secondes)
-unsigned int TSTABILISATION = 5000;
 static LedStatus lastLEDStatus;
 float CO2_Value = 0.0f;                     // enclosure CO2 (%) read from the Arduino, -1 if the I2C read failed
 static unsigned long lastValidAirCO2Ms = 0; // time of the last successful read of the enclosure CO2
@@ -65,6 +81,10 @@ static unsigned long lastOvertempPrintMs = 0;
 static constexpr unsigned long OUTPUT_ERROR_PRINT_INTERVAL_MS = 1000UL;
 static unsigned long lastOutputErrorPrintMs[IOExpander::OUTPUT_COUNT] = {};
 
+/**
+ * @brief Report an output that could not be written (IO expander): ERR:IO:OUTPUT_FAILURE line
+ * (at most once per second and per channel) and IO_OUTPUT_FAILURE warning of the alarm monitor.
+ */
 static void reportOutputFailure(const char *name, int channel)
 {
     const unsigned long now = millis();
@@ -81,6 +101,7 @@ static void reportOutputFailure(const char *name, int channel)
     Serial.print(";CHANNEL=");
     Serial.println(channel);
 }
+// Setpoints of the culture staged by CULTURE= (temperature range, pump speeds), saved ("cultureCfg")
 static CultureSetpoints activeCultureSetpoints = {};
 static bool cultureSetpointsAvailable = false;
 
@@ -95,6 +116,7 @@ struct RunPumpSpeeds
 static constexpr RunPumpSpeeds RUN_PUMP_SPEEDS_DEFAULT = {50.0f, 10.0f, 20.0f};
 static RunPumpSpeeds runPumpSpeeds = RUN_PUMP_SPEEDS_DEFAULT;
 
+/** @brief Pump speed accepted in RUN / culture: 0 to PUMP_MAX_SPEED mL/min. */
 static bool isValidPumpSpeed(float speed)
 {
     return isfinite(speed) && speed >= 0.0f && speed <= PUMP_MAX_SPEED;
@@ -105,6 +127,7 @@ static bool isValidRunPumpSpeeds(const RunPumpSpeeds &speeds)
     return isValidPumpSpeed(speeds.circulation) && isValidPumpSpeed(speeds.culture1) && isValidPumpSpeed(speeds.culture2);
 }
 
+/** @brief Check, save ("runPumps") and apply the RUN pump speeds. false if invalid or not saved. */
 static bool storeRunPumpSpeeds(const RunPumpSpeeds &speeds)
 {
     if (!isValidRunPumpSpeeds(speeds))
@@ -117,6 +140,16 @@ static bool storeRunPumpSpeeds(const RunPumpSpeeds &speeds)
 uint8_t testState = 0;
 unsigned long stateTimer;
 
+// ---------------------------------------------------------------------------- gas flow calibration (FLOW_TEST)
+// Measures how much one valve pulse raises the O2 (points) or CO2 (ppm) of the pressure chamber,
+// to size the pulses of pressure_chamber_controller. For each gas: pulses of 175, 200 and 225 ms,
+// 2 repetitions each. One trial:
+//   BASELINE  15 samples (1 s): mean before the pulse and slope of the signal (drift);
+//   PULSE     the valve is opened for the trial duration;
+//   RESPONSE  sampling until the CO2 is stable again (slope within the baseline noise for 10 s,
+//             max 180 s) or for 15 s for the O2 (fast sensor); peak - before, corrected by the drift.
+// After the 6 trials, a least-squares fit through 0 gives the gain (FLOW_TEST;FIT;...).
+// Changing gas requires a purge of the chamber confirmed by the operator (FLOW_TEST=PURGE_DONE).
 namespace
 {
     enum class FlowCalibrationPhase
@@ -166,6 +199,7 @@ namespace
     float flowCalibrationNormalizedSumX2 = 0.0f;
     float flowCalibrationNormalizedSumXY = 0.0f;
 
+    /** @brief Current reading of the gas under test. false if the sensor is not valid (test aborted). */
     bool readFlowCalibrationValue(eValves valve, float &value)
     {
         if (valve == O2)
@@ -183,6 +217,7 @@ namespace
         return static_cast<float>(FLOW_CALIBRATION_DURATIONS_MS[flowCalibrationTrialIndex]) / 1000.0f;
     }
 
+    /** @brief Linear regression of samples (one per second): slope per sample and its standard error. */
     void calculateFlowCalibrationSlope(
         const float *samples,
         size_t count,
@@ -231,6 +266,7 @@ namespace
         flowCalibrationStableStartMs = 0;
     }
 
+    /** @brief Close every chamber valve and print a CHAMBER_VALVES line tagged with the event. */
     void writeFlowCalibrationValveStatus(const char *event)
     {
         const bool outputsWritten = setPressureChamberValvesState(OFF, OFF, OFF, OFF);
@@ -239,6 +275,7 @@ namespace
             String(outputsWritten ? "OK" : "ERROR") + ";EVENT=" + String(event));
     }
 
+    /** @brief Stop the running calibration on an error: ERR:FLOW_TEST:<reason>, valves closed. */
     void abortPressureChamberFlowTest(const char *reason)
     {
         flowCalibrationActive = false;
@@ -251,6 +288,10 @@ namespace
         writeFlowCalibrationValveStatus("ABORT");
     }
 
+    /**
+     * @brief One step of the calibration (called by updatePressureChamberController in flow test
+     * mode). Sets o2ValveOpen / co2ValveOpen for this loop and prints the results.
+     */
     void updatePressureChamberFlowTest(bool &o2ValveOpen, bool &co2ValveOpen)
     {
         // AUTO mode: go to the next pulse by itself after the pause (the 15 s baseline that
@@ -476,6 +517,7 @@ namespace
         clearFlowCalibrationResponseWindow();
     }
 
+    /** @brief Start time of the pulse, taken when the valve output has really been written. */
     void startNextFlowCalibrationPulse()
     {
         flowCalibrationPulseStartMs = millis();
@@ -502,6 +544,7 @@ namespace
     }
 }
 
+/** @brief States in which the culture temperature range (CULTURE=) replaces the base setpoint (TEMP=). */
 static bool isCultureTemperatureState(eBioreactorState state)
 {
     return state == eBioreactorState::APPROV ||
@@ -509,6 +552,7 @@ static bool isCultureTemperatureState(eBioreactorState state)
            state == eBioreactorState::RUN;
 }
 
+/** @brief Finite values, TEMP_MIN <= TEMP_MAX, pump speeds within 0..PUMP_MAX_SPEED. */
 static bool isValidCultureSetpoints(const CultureSetpoints &setpoints)
 {
     return isfinite(setpoints.temperatureMin) &&
@@ -537,6 +581,10 @@ float getWaterTemperatureTolerance()
     return WATER_T_TOLERANCE_DEFAULT_C;
 }
 
+/**
+ * @brief Water setpoint of the heater: middle of the culture range in APPROV / PREPARE / RUN when a
+ * culture is staged, otherwise the base setpoint (TEMP=). Called at every state change.
+ */
 void applyCultureTemperatureForCurrentState()
 {
     float reference = baseTemperatureReference;
@@ -549,7 +597,8 @@ void applyCultureTemperatureForCurrentState()
 }
 
 /**
- * @brief Call the "begin" of every objects in the bioreactor controller.
+ * @brief Start every sensor and driver, then read the saved settings (state, setpoints, tests in
+ * progress). Called once by setup().
  */
 void beginBioreactorController()
 {
@@ -574,6 +623,7 @@ void beginBioreactorController()
     beginBioreactorPreferences();
 }
 
+/** @brief States that can be entered (the others of eBioreactorState are old, removed states). */
 bool isBioreactorStateSupported(eBioreactorState state)
 {
     return state == eBioreactorState::IDLE ||
@@ -594,9 +644,13 @@ bool isBioreactorStateSupported(eBioreactorState state)
 }
 
 /**
- * @brief Setter for bioreactor state
+ * @brief Change the state of the bioreactor (the only place where bioreactorState changes).
  *
- * @param state
+ * Refused (silently) if the state is not supported, or if it is a cleaning state without a
+ * cleaning cycle. Leaving TEST stops the flow / condition / heat tests; leaving a cleaning state
+ * ends the cleaning cycle. The state is saved (restored after a reboot), stateTimer restarts,
+ * the water setpoint is updated and EVENT:STATE=<n> is printed if the state changed.
+ * @param state_int Value of eBioreactorState.
  */
 void setBioreactorState(uint8_t state_int)
 {
@@ -654,6 +708,11 @@ void setBioreactorState(uint8_t state_int)
     return;
 }
 
+/**
+ * @brief Operator command of the cleaning sequence (CLEANING=<cycle>,<phase>): checks the transition
+ * (cleaning_sequence.h), the water temperature for the warm detergent, puts the outputs in a safe
+ * state, then enters the phase.
+ */
 eCleaningCommandResult setCleaningCyclePhase(eCleaningCycle cycle, eBioreactorState phase)
 {
     if (!isValidCleaningOperatorCommand(bioreactorState, cleaningCycle, cycle, phase))
@@ -690,6 +749,7 @@ const char *getLastCleaningErrorCode()
     return lastCleaningErrorCode;
 }
 
+/** @brief Timed transition to the next phase of the same cycle (APPROV -> CIRCULATION -> RETURN). */
 void advanceCleaningPhase(eBioreactorState phase)
 {
     if (!isValidCleaningPhaseTransition(bioreactorState, cleaningCycle, phase))
@@ -706,6 +766,10 @@ void advanceCleaningPhase(eBioreactorState phase)
                    String(cleaningPhaseName(phase)) + "_STARTED");
 }
 
+/**
+ * @brief End of the RETURN phase of a cycle: PRE_RINSE -> wait for the detergent, DETERGENT -> wait
+ * for the water of the last rinse, RINSE -> cleaning complete.
+ */
 void finishCleaningCycle()
 {
     setHeatersState(OFF);
@@ -748,6 +812,7 @@ void finishCleaningCycle()
     }
 }
 
+/** @brief Everything off and closed (heater, fans, valves, chamber, pumps). false if an output failed. */
 bool setCleaningSafeOutputs()
 {
     setHeatersState(OFF);
@@ -759,6 +824,10 @@ bool setCleaningSafeOutputs()
     return success;
 }
 
+/**
+ * @brief Stop the cleaning on an error: safe outputs, IDLE, EVENT:CLEANING:ERROR + ERR:CLEANING lines
+ * and CLEANING_ERROR alarm latched until ALARM=ACK (or a new cleaning command).
+ */
 void failCleaningSequence(const char *reason)
 {
     failCleaningSequence(reason, cleaningCycle, bioreactorState);
@@ -780,6 +849,7 @@ void failCleaningSequence(const char *reason, eCleaningCycle cycle, eBioreactorS
                        ";CODE=SAFE_OUTPUT_COMMAND_FAILED");
 }
 
+/** @brief A cleaning command was refused before starting: safe outputs and error event, state unchanged. */
 void reportCleaningStartFailure(
     const char *reason,
     eCleaningCycle cycle,
@@ -798,6 +868,7 @@ void reportCleaningStartFailure(
     }
 }
 
+/** @brief CLEANING=STOP: safe outputs, IDLE, EVENT:CLEANING:STOPPED. false if no cleaning was running. */
 bool stopCleaningSequence()
 {
     const bool cleaningActive = canStopCleaningSequence(bioreactorState);
@@ -825,7 +896,9 @@ bool stopCleaningSequence()
 }
 
 /**
- * @brief Get all the culture parameter from memory
+ * @brief Read the saved settings (NVS namespace "bioreactor", keys listed in ARCHITECTURE.md) and
+ * apply them: setpoints, RUN pump speeds, culture, state (made safe for a restart), then resume the
+ * tests and the pH -> CO2 correction interrupted by a reboot.
  */
 void beginBioreactorPreferences()
 {
@@ -892,8 +965,7 @@ void beginBioreactorPreferences()
         }
     }
 
-    // ph
-    // oxy_dissous
+    // ph and do are read above but not used (no pH / DO regulation uses these setpoints)
     bioreactorState = state;
     cleaningCycle = eCleaningCycle::NONE;
     applyCultureTemperatureForCurrentState();
@@ -901,7 +973,6 @@ void beginBioreactorPreferences()
     {
         bioreactorParameter.putShort("state", (int16_t)state);
     }
-    // pump
 
     // Resume a condition test interrupted by a reboot (only if we restart in TEST)
     restoreConditionTestAfterBoot();
@@ -909,6 +980,10 @@ void beginBioreactorPreferences()
     beginPhCO2Regulation();
 }
 
+/**
+ * @brief CULTURE=: save the setpoints of the next culture (only in IDLE). Its pump speeds become the
+ * RUN speeds; its temperature range is used in APPROV / PREPARE / RUN.
+ */
 eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints)
 {
     if (bioreactorState != eBioreactorState::IDLE)
@@ -928,6 +1003,7 @@ eCultureSetpointResult stageCultureSetpoints(const CultureSetpoints &setpoints)
     return eCultureSetpointResult::ACCEPTED;
 }
 
+/** @brief TEMP=: base water setpoint (outside culture states), saved. */
 bool setBaseTemperatureReference(float temperature)
 {
     if (!isfinite(temperature) ||
@@ -960,6 +1036,7 @@ bool setAirCO2Reference(float pct)
     return true;
 }
 
+/** @brief Enclosure CO2 setpoint of the user (%), applied outside TEST_COND sequences. */
 float getAirCO2BaseReference()
 {
     return airCO2BaseReference;
@@ -1003,6 +1080,7 @@ bool setRunPumpSpeeds(float circulationSpeed, float culturePump1Speed, float cul
     return storeRunPumpSpeeds({circulationSpeed, culturePump1Speed, culturePump2Speed});
 }
 
+/** @brief "CIRCULATION=..;CULTURE_PUMP_1=..;CULTURE_PUMP_2=.." (RUN_PUMPS=STATUS, STATUS?). */
 String getRunPumpSpeedsFields()
 {
     return "CIRCULATION=" + String(runPumpSpeeds.circulation, 0) +
@@ -1188,6 +1266,7 @@ void setHeatersState(bool heaterState)
     }
 }
 
+/** @brief Water and air temperatures valid: required to heat the detergent. */
 bool isCleaningTemperatureSafe()
 {
     // Water temperature from the selected source (Atlas or VisiFerm, see water_temperature.h)
@@ -1199,6 +1278,7 @@ bool isCleaningTemperatureSafe()
 // ---------------------------------------------------------------------------- sensor validity
 // Same rules as the ENV / SENSORS lines (used by the alarm monitor and the LEDs).
 
+/** @brief SHT40 answered correctly in the last 3 s. */
 bool isAirTemperatureValid()
 {
     return airTemperatureStatus == SHT40_STATUS_OK &&
@@ -1206,6 +1286,7 @@ bool isAirTemperatureValid()
            millis() - lastValidAirTemperatureTime <= 3 * TEMPERATURE_CONTROLLER_UPDATE_INTERVAL;
 }
 
+/** @brief Atlas pH reading OK and less than 15 s old. */
 bool isPhReadingValid()
 {
     const unsigned long phAgeMs = pHSensor.getAgeMs();
@@ -1225,11 +1306,13 @@ bool isDoReadingValid()
            millis() - doLastReadMs <= 5000UL;
 }
 
+/** @brief DFRobot O2 sensor of the pressure chamber OK. */
 bool isChamberO2Valid()
 {
     return o2Sensor.getStatus() == O2_SENSOR_STATUS_OK && isfinite(o2Sensor.getO2());
 }
 
+/** @brief GMP251 CO2 sensor of the pressure chamber OK. */
 bool isChamberCO2Valid()
 {
     return co2Sensor.getStatus() == GMP_251_STATUS_OK && isfinite(co2Sensor.getCO2());
@@ -1244,6 +1327,7 @@ void setPressureChamberState(bool state)
     pressureChamber.setPressureChamberState(state);
 }
 
+/** @brief true if another gas was tested before and the purge has not been confirmed (FLOW_TEST=PURGE_DONE). */
 bool isPressureChamberFlowTestPurgeRequired(eValves valve)
 {
     return flowCalibrationHasRunGas &&
@@ -1251,6 +1335,10 @@ bool isPressureChamberFlowTestPurgeRequired(eValves valve)
            !flowCalibrationPurgeConfirmed;
 }
 
+/**
+ * @brief FLOW_TEST=START_O2 / START_CO2: start the calibration of one gas (TEST state only), manual
+ * mode: the operator sends FLOW_TEST=NEXT between two pulses. false if refused.
+ */
 bool startPressureChamberFlowTest(eValves valve)
 {
     if (bioreactorState != eBioreactorState::TEST ||
@@ -1298,6 +1386,7 @@ bool startPressureChamberFlowTestAuto(eValves valve)
     return true;
 }
 
+/** @brief FLOW_TEST=STOP: stop the pulses; the bioreactor stays in flow test mode (pumps off) until it leaves TEST. */
 void stopPressureChamberFlowTest()
 {
     flowCalibrationMode = true;
@@ -1310,6 +1399,7 @@ void stopPressureChamberFlowTest()
     writeFlowCalibrationValveStatus("STOP");
 }
 
+/** @brief A flow test was started since the bioreactor entered TEST: pumps / heater off, valves driven by the test. */
 bool isPressureChamberFlowTestMode()
 {
     return flowCalibrationMode;
@@ -1325,6 +1415,7 @@ bool isPressureChamberFlowTestWaitingForNext()
     return flowCalibrationWaitingForNext;
 }
 
+/** @brief FLOW_TEST=NEXT (or AUTO mode after the pause): start the baseline of the next pulse. */
 bool advancePressureChamberFlowTest()
 {
     if (!flowCalibrationActive || !flowCalibrationWaitingForNext)
@@ -1339,6 +1430,7 @@ bool advancePressureChamberFlowTest()
     return true;
 }
 
+/** @brief FLOW_TEST=PURGE_DONE: the chamber was purged, the other gas may be tested. */
 bool confirmPressureChamberFlowTestPurge()
 {
     if (!flowCalibrationMode || flowCalibrationActive || !flowCalibrationHasRunGas)
@@ -1349,6 +1441,7 @@ bool confirmPressureChamberFlowTestPurge()
     return true;
 }
 
+/** @brief Leave the flow test mode (state change): everything reset, chamber valves closed. */
 void resetPressureChamberFlowTest()
 {
     const bool wasInFlowTestMode = flowCalibrationMode;
@@ -1400,6 +1493,11 @@ void updateTemperatureController()
 
 /**
  * @brief Update the pressure chamber controller. Must be called in the main loop.
+ *
+ * Flow test mode: the valves follow the calibration (see the FLOW_TEST section above).
+ * Otherwise: one decision of PressureChamberController every 60 s (GMP251 response time), with a
+ * CHAMBER_VALVES line, and at every loop the 4 gas valves are written: O2 / CO2 / air of the
+ * chamber (pulses timed by the controller) and CO2 of the enclosure (co2Controller).
  */
 void updatePressureChamberController()
 {
@@ -1601,8 +1699,6 @@ void printBioreactorStateToSerial()
         Serial.println("> CO2 concentration (%) Bioreactor air: " + String(CO2_Value));
 
         /* Add more prints here*/
-        // Serial.println("> TEST status: " + String(getStatusSTATETEST()));
-        // Serial.println("> TEST Stabilisation status: " + String(getStatusSTAB_STATE_TEST()));
 
         Serial.println("");
         lastPrintTime = millis();
@@ -1688,6 +1784,7 @@ static uint8_t computeLedProgress(eLedMode mode)
     return LED_NO_PROGRESS;
 }
 
+/** @brief LED pattern for the current state (see the table of arduino_led/README.md). */
 static eLedMode computeLedMode()
 {
     switch (bioreactorState)

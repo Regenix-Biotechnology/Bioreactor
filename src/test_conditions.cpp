@@ -2,6 +2,8 @@
 #include "main.h"
 #include <math.h>
 
+// Condition test sequence TEST_COND: commands and behaviour in test_conditions.h.
+//
 // circulation (ml/min), O2 (%), chamber CO2 (ppm), enclosure CO2 (%), duration (min)
 // Enclosure CO2 = NAN: the enclosure keeps the setpoint chosen by the user (AIR_CO2=).
 static constexpr unsigned long MIN_PER_H = 60UL; // minutes per hour
@@ -42,6 +44,7 @@ static const TestCondition PHASE3_CONDITIONS[TEST_CONDITION_COUNT] = {
 static constexpr uint8_t DEFAULT_PLAN = 3;
 static uint8_t activePlan = DEFAULT_PLAN; // 2 or 3, saved in flash ("tcPlan")
 
+/** @brief Table of the plan in use (Phase 2 or Phase 3). */
 static const TestCondition *conditions()
 {
     return activePlan == 2 ? PHASE2_CONDITIONS : PHASE3_CONDITIONS;
@@ -76,6 +79,7 @@ static float savedCO2Reference = 0.0f;
 static constexpr unsigned long PROGRESS_SAVE_INTERVAL_MS = 5UL * 60UL * 1000UL; // 5 min
 static unsigned long lastProgressSaveMs = 0;
 
+/** @brief Save step, elapsed times and the setpoints to restore at the end. */
 static void saveProgress(unsigned long now)
 {
     bioreactorParameter.putBool("tcActive", true);
@@ -87,6 +91,7 @@ static void saveProgress(unsigned long now)
     lastProgressSaveMs = now;
 }
 
+/** @brief No sequence to resume after a reboot. */
 static void clearProgress()
 {
     bioreactorParameter.putBool("tcActive", false);
@@ -94,6 +99,7 @@ static void clearProgress()
 
 // ---------------------------------------------------------------------------- helpers
 
+/** @brief Fields of a condition for the EVENT / STATUS lines (AIR_CO2 only if the plan sets it). */
 static String conditionFields(uint8_t index)
 {
     const TestCondition &c = conditions()[index];
@@ -114,6 +120,7 @@ static float airCO2ReferenceFor(const TestCondition &c)
     return isfinite(c.airCo2Reference) ? c.airCo2Reference : getAirCO2BaseReference();
 }
 
+/** @brief Setpoints of a condition: chamber O2 / CO2 and enclosure CO2. */
 static void applyConditionReferences(const TestCondition &c)
 {
     pressureChamber.setReferenceLevel(O2, c.o2Reference);
@@ -121,6 +128,7 @@ static void applyConditionReferences(const TestCondition &c)
     co2Controller.setReferenceLevel(airCO2ReferenceFor(c));
 }
 
+/** @brief Readable description of a condition, for the "> ..." lines of the serial console. */
 static String conditionText(uint8_t index)
 {
     const TestCondition &c = conditions()[index];
@@ -137,6 +145,7 @@ static void printStepEnd(uint8_t index, unsigned long now)
                    ";ELAPSED_S=" + String((now - conditionStartMs) / 1000UL));
 }
 
+/** @brief Start a condition: setpoints, EVENT:TEST_COND:STEP_START, progress saved. */
 static void startStep(uint8_t index, unsigned long now)
 {
     conditionIndex = index;
@@ -147,6 +156,7 @@ static void startStep(uint8_t index, unsigned long now)
     saveProgress(now);
 }
 
+/** @brief End / stop of the sequence: setpoints used before the test, and the user enclosure setpoint. */
 static void restoreReferences()
 {
     pressureChamber.setReferenceLevel(O2, savedO2Reference);
@@ -240,6 +250,7 @@ bool isConditionTestActive()
     return conditionTestActive;
 }
 
+/** @brief Called by main.cpp in TEST while the sequence runs: end of condition, progress saved every 5 min. */
 void updateConditionTest()
 {
     if (!conditionTestActive)

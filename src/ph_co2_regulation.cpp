@@ -1,3 +1,4 @@
+// pH -> CO2 regulation: rules in ph_co2_regulation.h and documentation/ARCHITECTURE.md (§ 5).
 #include "ph_co2_regulation.h"
 #include "main.h"
 #include <math.h>
@@ -39,6 +40,7 @@ static unsigned int phCount = 0;
 static float lastDecisionPh = NAN; // pH moyen à la dernière décision
 static float lastMeanPh = NAN;     // dernier pH moyen calculé (pour STATUS)
 
+/** @brief pH reading usable for the mean: status OK, less than 15 s old, between 0 and 14. */
 static bool isPhValid()
 {
     const unsigned long ageMs = pHSensor.getAgeMs();
@@ -47,11 +49,13 @@ static bool isPhValid()
            isfinite(ph) && ph > 0.0f && ph < 14.0f;
 }
 
+/** @brief Save the correction ("co2Trim"): it is applied again after a reboot in RUN. */
 static void saveTrim()
 {
     bioreactorParameter.putFloat("co2Trim", trimPpm);
 }
 
+/** @brief Start a new averaging hour (samples cleared, decision timer restarted). */
 static void resetWindow(unsigned long now)
 {
     phSum = 0.0f;
@@ -59,6 +63,7 @@ static void resetWindow(unsigned long now)
     lastDecisionMs = now;
 }
 
+/** @brief ";CO2_BASE_PPM=..;CO2_TRIM_PPM=..;CO2_SP_PPM=.." (effective setpoint = base + correction). */
 static String co2Fields()
 {
     return ";CO2_BASE_PPM=" + String(pressureChamber.getCO2BaseReference(), 0) +
@@ -66,6 +71,7 @@ static String co2Fields()
            ";CO2_SP_PPM=" + String(pressureChamber.getCO2Reference(), 0);
 }
 
+/** @brief Apply a new correction to the chamber, save it, print EVENT:PH_CO2:ADJUST. */
 static void setTrim(float newTrim, const char *reason, float meanPh)
 {
     trimPpm = newTrim;
@@ -91,6 +97,11 @@ void beginPhCO2Regulation()
     resetWindow(millis());
 }
 
+/**
+ * @brief Called at every loop (main.cpp, before the chamber regulation). In RUN with the
+ * regulation enabled: pH sample every 10 s, one decision per hour; otherwise the correction is
+ * removed (EVENT:PH_CO2:RESET).
+ */
 void updatePhCO2Regulation()
 {
     const unsigned long now = millis();

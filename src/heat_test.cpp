@@ -1,3 +1,4 @@
+// Heating test HEAT_TEST (7 steps): description of the steps and commands in heat_test.h.
 #include "heat_test.h"
 #include "main.h"
 #include "test_conditions.h" // getConfiguredCulturePumpSpeeds(), isConditionTestActive()
@@ -27,6 +28,7 @@ static float stepSetpointC = 37.0f;     // setpoint in use during the step
 
 // ---------------------------------------------------------------------------- helpers
 
+/** @brief Name of the outputs mode, for the event fields. */
 static const char *modeName(eHeatTestMode mode)
 {
     switch (mode)
@@ -40,6 +42,7 @@ static const char *modeName(eHeatTestMode mode)
     }
 }
 
+/** @brief Name of the end condition, for the event fields. */
 static const char *endName(eHeatTestEnd end)
 {
     switch (end)
@@ -53,6 +56,7 @@ static const char *endName(eHeatTestEnd end)
     }
 }
 
+/** @brief ";STEP=..;TOTAL=7;MODE=..;SP_C=..;END=..[;CIRCULATION=..][;HOLD_S=..;BAND_C=..|;DURATION_S=..]" */
 static String stepFields(uint8_t index)
 {
     const HeatTestStep &s = HEAT_TEST_STEPS[index];
@@ -70,6 +74,7 @@ static String stepFields(uint8_t index)
     return fields;
 }
 
+/** @brief Save active / step / setpoint in flash, to resume the test after a reboot. */
 static void saveProgress()
 {
     bioreactorParameter.putBool("htActive", heatTestActive);
@@ -77,6 +82,7 @@ static void saveProgress()
     bioreactorParameter.putFloat("htSp", stepSetpointC);
 }
 
+/** @brief Start a step: setpoint of the step (or the previous one if NAN), saved, EVENT:HEAT_TEST:STEP_START. */
 static void startStep(uint8_t index, unsigned long now)
 {
     stepIndex = index;
@@ -90,6 +96,7 @@ static void startStep(uint8_t index, unsigned long now)
     Serial.println("EVENT:HEAT_TEST:STEP_START" + stepFields(index));
 }
 
+/** @brief EVENT:HEAT_TEST:STEP_END, then next step (the last step never ends by itself). */
 static void endStep(unsigned long now)
 {
     Serial.println("EVENT:HEAT_TEST:STEP_END" + stepFields(stepIndex) +
@@ -98,6 +105,11 @@ static void endStep(unsigned long now)
         startStep(stepIndex + 1, now);
 }
 
+/**
+ * @brief Outputs of the step mode, applied at every loop instead of the TEST outputs:
+ * RUN = culture outputs, RETURN = liquid back to the media reservoir, PREPARE = circulation only.
+ * Heater always regulated, no gas.
+ */
 static void applyOutputs()
 {
     const HeatTestStep &s = HEAT_TEST_STEPS[stepIndex];
@@ -195,6 +207,11 @@ uint8_t getHeatTestStep()
     return heatTestActive ? stepIndex + 1 : 0;
 }
 
+/**
+ * @brief Called by main.cpp in TEST while the test runs: outputs, then end of step (fixed duration,
+ * or HEAT_TEST_HOLD_MIN minutes within ± HEAT_TEST_BAND_C of the setpoint), with AT_SETPOINT /
+ * LEFT_SETPOINT events.
+ */
 void updateHeatTest()
 {
     if (!heatTestActive)
@@ -237,6 +254,7 @@ void updateHeatTest()
         endStep(now);
 }
 
+/** @brief After a reboot in TEST: restart the saved step from its beginning (EVENT:HEAT_TEST:RESUMED). */
 void restoreHeatTestAfterBoot()
 {
     if (!bioreactorParameter.getBool("htActive", false))

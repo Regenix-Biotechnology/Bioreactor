@@ -1,9 +1,26 @@
 #ifndef SERIAL_PROTOCOL_H
 #define SERIAL_PROTOCOL_H
 
+/**
+ * Small helpers of the serial protocol, without Arduino dependency (also used by the unit tests).
+ */
+
 #include <stddef.h>
 #include <stdint.h>
 
+/**
+ * @brief Split "COMMAND;ID=<n>" into the command and its numeric identifier.
+ *
+ * The front adds ";ID=<n>" to the commands whose answer it waits for; the firmware echoes it
+ * in OK: / ERR: / STATUS lines so the front can match the answer.
+ * @param line          received line (without the end of line)
+ * @param length        length of line
+ * @param commandLength [out] length of the command part (whole line if there is no ID)
+ * @param hasId         [out] true if a valid ";ID=<n>" suffix was found
+ * @param id            [out] the identifier
+ * @return false if the line has a malformed suffix (several ';', ID not numeric, overflow);
+ *         a line without ';' is valid (hasId = false).
+ */
 inline bool extractCommandId(
     const char *line,
     size_t length,
@@ -55,6 +72,7 @@ inline bool extractCommandId(
     return true;
 }
 
+/** @brief true if the command is exactly "STATUS?" (full status requested by the front). */
 inline bool isStatusQuery(const char *command, size_t length)
 {
     static const char query[] = "STATUS?";

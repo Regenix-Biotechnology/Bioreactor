@@ -1,6 +1,14 @@
 #ifndef CLEANING_SEQUENCE_H
 #define CLEANING_SEQUENCE_H
 
+/**
+ * States of the bioreactor and rules of the cleaning sequence. Only inline functions without
+ * hardware access, so that they can be unit tested on the PC (test/cleaning_sequence_test.cpp).
+ */
+
+// State of the bioreactor. The number is the one used by STATE=<n> and ENV;STATE=<n>: never
+// renumber a state (the front and the saved state use these values). Missing numbers are old,
+// removed states (see isBioreactorStateSupported).
 enum class eBioreactorState
 {
     IDLE = 0,
@@ -48,6 +56,7 @@ enum class eCleaningCommandResult : unsigned char
     TEMPERATURE_SENSOR_NOT_READY
 };
 
+/** @brief Timed cleaning phases (pumps running). */
 inline bool isCleaningPhaseState(eBioreactorState state)
 {
     return state == eBioreactorState::CLEANING_APPROV ||
@@ -55,6 +64,7 @@ inline bool isCleaningPhaseState(eBioreactorState state)
            state == eBioreactorState::CLEANING_RETURN;
 }
 
+/** @brief Every state that belongs to the cleaning sequence (phases + waiting for the operator). */
 inline bool isCleaningManagedState(eBioreactorState state)
 {
     return isCleaningPhaseState(state) ||
@@ -72,11 +82,13 @@ inline bool isWaitingForDetergent(eBioreactorState state)
     return state == eBioreactorState::CLEANING_WAITING_DETERGENT;
 }
 
+/** @brief CLEANING=STOP accepted in this state. */
 inline bool canStopCleaningSequence(eBioreactorState state)
 {
     return isCleaningManagedState(state);
 }
 
+/** @brief Names used in the CYCLE= fields of the serial protocol. */
 inline const char *cleaningCycleName(eCleaningCycle cycle)
 {
     switch (cycle)
@@ -92,6 +104,7 @@ inline const char *cleaningCycleName(eCleaningCycle cycle)
     }
 }
 
+/** @brief Names used in the PHASE= fields of the serial protocol. */
 inline const char *cleaningPhaseName(eBioreactorState state)
 {
     switch (state)
@@ -111,6 +124,7 @@ inline const char *cleaningPhaseName(eBioreactorState state)
     }
 }
 
+/** @brief Kept for the unit tests (the sequence uses nextCleaningStateAfterCycle). */
 inline eCleaningCycle nextCleaningCycle(eCleaningCycle cycle)
 {
     switch (cycle)
@@ -122,6 +136,7 @@ inline eCleaningCycle nextCleaningCycle(eCleaningCycle cycle)
     }
 }
 
+/** @brief State entered at the end of the RETURN phase of a cycle (see the diagram above). */
 inline eBioreactorState nextCleaningStateAfterCycle(eCleaningCycle cycle)
 {
     switch (cycle)
@@ -135,11 +150,13 @@ inline eBioreactorState nextCleaningStateAfterCycle(eCleaningCycle cycle)
     }
 }
 
+/** @brief After a reboot, an interrupted cleaning is not resumed: the bioreactor restarts in IDLE. */
 inline eBioreactorState getSafeStartupState(eBioreactorState storedState)
 {
     return isCleaningManagedState(storedState) ? eBioreactorState::IDLE : storedState;
 }
 
+/** @brief Operator commands accepted at each point of the sequence (see the diagram above). */
 inline bool isValidCleaningOperatorCommand(
     eBioreactorState currentState,
     eCleaningCycle currentCycle,
@@ -167,6 +184,7 @@ inline bool isValidCleaningOperatorCommand(
             currentCycle == eCleaningCycle::DETERGENT);
 }
 
+/** @brief Automatic transitions inside a cycle: APPROV -> CIRCULATION -> RETURN. */
 inline bool isValidCleaningPhaseTransition(
     eBioreactorState currentState,
     eCleaningCycle currentCycle,
@@ -185,6 +203,7 @@ inline bool isValidCleaningPhaseTransition(
             nextPhase == eBioreactorState::CLEANING_RETURN);
 }
 
+/** @brief States in which the heater may be on (used by setHeatersState, with the other safety limits). */
 inline bool isHeaterPermitted(
     eBioreactorState state,
     eCleaningCycle cycle,

@@ -1,3 +1,4 @@
+// Selection of the water temperature source (Atlas RTD / VisiFerm): rules in water_temperature.h.
 #include "water_temperature.h"
 #include "main.h"
 #include <math.h>
@@ -37,6 +38,7 @@ namespace
         }
     }
 
+    /** Temperature of a medium that is really in the bioreactor (5–60 °C): rejects unplugged probes. */
     bool isPlausible(float t)
     {
         return isfinite(t) && t >= WATER_TEMP_MIN_PLAUSIBLE_C && t <= WATER_TEMP_MAX_PLAUSIBLE_C;
@@ -80,6 +82,7 @@ namespace
     }
 }
 
+/** @brief See water_temperature.h. Prints EVENT:TEMP:SOURCE=... at each change of source. */
 void updateWaterTemperature()
 {
     float atlasT = NAN;

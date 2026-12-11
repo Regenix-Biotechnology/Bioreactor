@@ -1,3 +1,33 @@
+/**
+ * @file serialReader.cpp
+ * @brief Every serial command of the bioreactor (USB, 115200 bauds, one command per line).
+ *
+ * A line is "COMMAND" or "COMMAND;ID=<n>". The answer echoes the ID:
+ *   OK:<command>[;ID=n]                      command accepted
+ *   ERR:<module>:<reason>[;...][;ID=n]       command refused (ERR:COMMAND:UNKNOWN if not recognised)
+ *   STATUS:...                               state / list asked by the command
+ *   EVENT:...                                printed later, when something happens
+ *
+ * Commands, in the order they are tested in receiveSerialCommand():
+ *   STATUS?                         full status (state, cleaning, tests, pH, pumps, alarms)
+ *   FLOW_TEST=...                   gas flow calibration of the pressure chamber (TEST state)
+ *   HEAT_TEST=...                   heating test, 7 steps (heat_test.cpp)
+ *   PH_CO2=ON|OFF|STATUS, PH_BAND=  pH -> CO2 regulation (ph_co2_regulation.cpp)
+ *   AIR_CO2=<pct>|STATUS            enclosure CO2 setpoint (co2_controller.cpp)
+ *   TEST_COND=...                   9-condition test sequence, plans 2 / 3 (test_conditions.cpp)
+ *   CLEANING=...                    cleaning sequence (cleaning_sequence.h)
+ *   ALARM=STATUS|ACK                alarms (alarm_monitor.cpp)
+ *   RUN_PUMPS=<circ>,<c1>,<c2>      pump speeds used in RUN, saved
+ *   CULTURE=...                     setpoints of a new culture (ID required)
+ *   STATE=<name or number>          change of state (eBioreactorState)
+ *   TEMP= PH= DO= CO2= O2=          base setpoints (saved); PUMP-SPEED= is refused (UNSUPPORTED)
+ *   CALIB-PH=4|7|10, CALIB-DO=0|100 sensor calibrations
+ *   AMAX=<n>                        acceleration of the 4 pump drivers (debug)
+ *
+ * When a command is added: answer OK / ERR with idSuffix, then see the checklist of
+ * documentation/ARCHITECTURE.md (front, demo mode, docs).
+ */
+
 #include "serialReader.h"
 #include "serial_protocol.h"
 #include "test_conditions.h"
@@ -7,6 +37,7 @@
 #include <stdlib.h>
 #include <math.h>
 
+/** @brief ";ID=<id>" to append to an answer, or "" if the command had no ID. */
 static String responseIdSuffix(bool hasId, uint32_t id)
 {
     return hasId ? ";ID=" + String(id) : "";
@@ -103,6 +134,7 @@ void reportDoCalibration()
     }
 }
 
+/** @brief Print "<prefix><code>[;CYCLE=..][;PHASE=..][;ID=..]" (errors during a cleaning sequence). */
 static void printContextError(
     const char *prefix,
     const char *code,
@@ -130,6 +162,7 @@ static void printCleaningCommandError(
     printContextError("ERR:CLEANING:", code, cycle, phase, hasId, id);
 }
 
+/** @brief Print ERR:COMMAND:<code>, with the cleaning cycle / phase if a cleaning is running. */
 static void printCommandError(
     const char *code,
     bool hasId,
@@ -151,6 +184,10 @@ static void printCommandError(
     }
 }
 
+/**
+ * @brief Answer to STATUS?: one STATUS line per module (state and cleaning, condition test, heat
+ * test, pH -> CO2, RUN pumps, alarms). The front sends it at connection to rebuild its display.
+ */
 static void printStatusSnapshot(bool hasId, uint32_t id)
 {
     const bool waitingForWater = isWaitingForWater(bioreactorState);
@@ -178,6 +215,7 @@ static void printStatusSnapshot(bool hasId, uint32_t id)
     Serial.println("STATUS:ALARM;" + getAlarmFields() + suffix);
 }
 
+/** @brief State name used by STATE=<name> -> eBioreactorState. STATE=<number> is handled by the caller. */
 static bool parseStateName(const String &name, eBioreactorState &state)
 {
     if (name == "IDLE")
@@ -249,6 +287,7 @@ static bool parseCleaningPhase(const String &name, eBioreactorState &phase)
     return true;
 }
 
+/** @brief Parse "<NAME>:<number>" (one field of CULTURE=). false if the name differs or the number is invalid. */
 static bool parseNamedFloatField(const String &field, const char *name, float &value)
 {
     const int separator = field.indexOf(':');
@@ -262,6 +301,10 @@ static bool parseNamedFloatField(const String &field, const char *name, float &v
     return end != text && *end == '\0' && isfinite(value);
 }
 
+/**
+ * @brief Parse the payload of CULTURE=: exactly the 5 fields, in this order, separated by commas:
+ * TEMP_MIN:<°C>,TEMP_MAX:<°C>,CIRCULATION_PUMP:<mL/min>,CULTURE_PUMP_1:<mL/min>,CULTURE_PUMP_2:<mL/min>
+ */
 static bool parseCultureSetpoints(const String &payload, CultureSetpoints &setpoints)
 {
     const char *fieldNames[] = {
@@ -296,6 +339,7 @@ static bool parseCultureSetpoints(const String &payload, CultureSetpoints &setpo
 
 void receiveSerialCommand()
 {
+    // One line per call: the rest stays in the UART buffer for the next loop.
     if (Serial.available())
     {
         String rx = Serial.readStringUntil('\n');
@@ -317,6 +361,9 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ gas flow calibration (TEST state)
+        // START_x: one pulse then wait for NEXT; AUTO_x: pulses one after the other.
+        // PURGE_DONE: the operator has purged the chamber; STOP: end of the calibration.
         if (command == "FLOW_TEST=START_O2" || command == "FLOW_TEST=START_CO2")
         {
             const eValves valve = command == "FLOW_TEST=START_O2" ? O2 : CO2;
@@ -592,6 +639,8 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ cleaning sequence
+        // CLEANING=STOP, CLEANING=<cycle>[,<phase>] (cycles PRE_RINSE / DETERGENT / RINSE)
         if (command == "CLEANING=STOP")
         {
             const eCleaningCycle stoppedCycle = cleaningCycle;
@@ -730,6 +779,9 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ new culture
+        // Setpoints staged for the culture to come (temperature range, pump speeds); applied
+        // when the bioreactor goes through the culture states. The ID is mandatory.
         if (command.startsWith("CULTURE="))
         {
             if (!hasId)
@@ -758,6 +810,7 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ change of state
         if (command.startsWith("STATE="))
         {
             String name = command.substring(6);
@@ -838,6 +891,9 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ base setpoints (saved in NVS)
+        // CO2= and O2= also apply the setpoint to the chamber at once (CO2= restarts the pH
+        // correction from 0). PH= and DO= are only stored (no pH / DO regulation uses them).
         float temp;
         char trailingCharacter;
         if (sscanf(command.c_str(), "TEMP=%f %c", &temp, &trailingCharacter) == 1 && isfinite(temp))
@@ -899,6 +955,9 @@ void receiveSerialCommand()
             printCommandError("UNSUPPORTED", hasId, commandId);
             return;
         }
+        // ------------------------------------------------------------ sensor calibrations
+        // pH: one point at a time, buffer 7 first (it clears the others, Atlas EZO). DO: 0 % (oxygen-free) or 100 %
+        // (air), asynchronous, result printed by reportDoCalibration().
         if (command == "CALIB-PH=4")
         {
             pHSensor.calibrateSinglePoint(eCalibrationValues::CAL_PH_4);
@@ -944,75 +1003,8 @@ void receiveSerialCommand()
             }
             return;
         }
-        // Test state commands
-        if (command == "STATE_TEST=TEST_INIT")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_INIT);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_INIT");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_STEP1_37C_10ML")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_STEP1_37C_10ML);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_STEP1_37C_10ML");
-            return;
-        }
-        if (command == "STATE_TEST=COOL_DOWN")
-        {
-            setBioreactorTestState((uint8_t)eTestState::COOL_DOWN);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to COOL_DOWN");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_STEP2_37C_100ML")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_STEP2_37C_100ML);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_STEP2_37C_100ML");
-            return;
-        }
 
-        if (command == "STATE_TEST=TEST_STEP3_RAMP")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_STEP3_RAMP);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_STEP3_RAMP");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_SET_37")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_SET_37);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_SET_37");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_SET_37_2")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_SET_37);
-            setBioreacteurCompletedTest(0x07);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_SET_37");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_STEP4_37_5")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_STEP4_37_5);
-            setBioreacteurCompletedTest(0x00);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_STEP4_37_5");
-            return;
-        }
-        if (command == "STATE_TEST=TEST_STEP5_36_5")
-        {
-            setBioreactorTestState((uint8_t)eTestState::TEST_STEP5_36_5);
-            setBioreacteurCompletedTest(0x07);
-            Serial.println("OK:" + command + idSuffix);
-            Serial.println("Bioreactor Test State set to TEST_STEP5_36_5");
-            return;
-        }
-
+        // ------------------------------------------------------------ debug: pump driver acceleration
         uint32_t amax;
         if (sscanf(command.c_str(), "AMAX=%lu %c", &amax, &trailingCharacter) == 1)
         {

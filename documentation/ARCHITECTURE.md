@@ -40,7 +40,7 @@ plus de quelques centaines de millisecondes : le watchdog matériel est réglé 
 | Dossier / fichier | Rôle |
 |---|---|
 | `src/main.cpp` | `setup()` et `loop()` : machine d'états (sorties de chaque état) puis appel des `update…()` |
-| `src/bioreactor_controller.cpp` | Cœur : objets globaux (capteurs, pompes, contrôleurs), init, sorties (`setPumpsSpeed`, `setValvesState`, `setFansState`, `setHeatersState`…), lecture des capteurs, impression `ENV`/`SENSORS`, préférences NVS |
+| `src/bioreactor_controller.cpp` | Cœur : objets globaux (capteurs, pompes, contrôleurs), init, calibration des débits `FLOW_TEST`, sorties (`setPumpsSpeed`, `setValvesState`, `setFansState`, `setHeatersState`…), lecture des capteurs, impression `ENV`/`SENSORS`, préférences NVS |
 | `src/serialReader.cpp` | Lecture et traitement de **toutes** les commandes série (`STATE=`, `CULTURE=`, `TEST_COND=`, `PH_CO2=`…) |
 | `include/serial_protocol.h` | Petits outils de parsing (`STATUS?`, suffixe `#ID`) |
 | `include/main.h`, `include/pins.h` | Constantes globales (ON/OFF, intervalles, baudrate) et brochage |
@@ -58,7 +58,8 @@ plus de quelques centaines de millisecondes : le watchdog matériel est réglé 
 | `alarm_monitor.*` | Transforme les mesures en alarmes / avertissements (champs `ALARMS=`/`WARNINGS=` de `ENV`, événements `EVENT:ALARM:ON/OFF`) |
 | `test_conditions.*` | Séquence de test `TEST_COND` : plans phase 2 et phase 3 (9 conditions chacun), reprise après reboot |
 | `heat_test.*` | Test de chauffe `HEAT_TEST` |
-| `TestSequence.*` | Calibration des débits de gaz `FLOW_TEST` (O2 / CO2) |
+| `TestSequence.*` | **Ancien** test de température (commandes `STATE_TEST=`), plus appelé par `loop()` : remplacé par `HEAT_TEST`, peut être supprimé |
+| *(dans `bioreactor_controller.cpp`)* | Calibration des débits de gaz `FLOW_TEST` (O2 / CO2) de la chambre |
 
 ### Pilotes
 
