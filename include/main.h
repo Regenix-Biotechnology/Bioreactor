@@ -44,6 +44,7 @@ extern LimitSwitch limitSwitch;
 extern LedI2C ledI2C;
 extern Preferences bioreactorParameter;
 extern PressureChamberController pressureChamber;
+extern CO2Controller co2Controller;
 
 // Global variables
 extern eBioreactorState bioreactorState;

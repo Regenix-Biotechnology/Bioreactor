@@ -472,6 +472,27 @@ void receiveSerialCommand()
             return;
         }
 
+        // ------------------------------------------------------------ enclosure CO2 (CO2Controller)
+        if (command == "AIR_CO2=STATUS")
+        {
+            Serial.println("STATUS:AIR_CO2;" + getAirCO2StatusFields() + idSuffix);
+            return;
+        }
+        if (command.startsWith("AIR_CO2="))
+        {
+            float pct = NAN;
+            char trailing = 0;
+            if (sscanf(command.c_str(), "AIR_CO2=%f %c", &pct, &trailing) != 1 || !setAirCO2Reference(pct))
+            {
+                Serial.println("ERR:AIR_CO2:INVALID;FORMAT=AIR_CO2=<pct>;RANGE=0-" +
+                               String(CO2Controller::MAX_SETPOINT_PCT, 0) + idSuffix);
+                return;
+            }
+            Serial.println("OK:" + command + idSuffix);
+            Serial.println("STATUS:AIR_CO2;" + getAirCO2StatusFields() + idSuffix);
+            return;
+        }
+
         // ------------------------------------------------------------ condition test sequence
         if ((command == "TEST_COND=START" || command.startsWith("TEST_COND=START,")) && isHeatTestActive())
         {
@@ -531,6 +552,34 @@ void receiveSerialCommand()
         if (command == "TEST_COND=STATUS")
         {
             Serial.println("STATUS:" + getConditionTestStatusFields() + idSuffix);
+            return;
+        }
+
+        if (command == "TEST_COND=PLAN")
+        {
+            Serial.println("STATUS:TEST_COND_PLAN;PLAN=" + String(getTestConditionPlan()) + idSuffix);
+            return;
+        }
+        if (command.startsWith("TEST_COND=PLAN,"))
+        {
+            const String planText = command.substring(15);
+            if (planText != "2" && planText != "3")
+            {
+                Serial.println("ERR:TEST_COND:INVALID_PLAN;ALLOWED=2,3" + idSuffix);
+                return;
+            }
+            if (isConditionTestActive())
+            {
+                Serial.println("ERR:TEST_COND:ALREADY_RUNNING" + idSuffix);
+                return;
+            }
+            if (!setTestConditionPlan((uint8_t)planText.toInt()))
+            {
+                Serial.println("ERR:TEST_COND:STORAGE_FAILURE" + idSuffix);
+                return;
+            }
+            Serial.println("OK:" + command + idSuffix);
+            Serial.println("STATUS:TEST_COND_PLAN;PLAN=" + String(getTestConditionPlan()) + idSuffix);
             return;
         }
 

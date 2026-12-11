@@ -43,7 +43,10 @@ unsigned long lastCO2UpdateValueTime = millis() + 2200; // 2 secondes (le capteu
 unsigned long lastCO2UpdateTime = millis() + 2200;      // 2 secondes (le capteur mesure toutes les 2 secondes)
 unsigned int TSTABILISATION = 5000;
 static LedStatus lastLEDStatus;
-float CO2_Value = 0.0f;
+float CO2_Value = 0.0f;                     // enclosure CO2 (%) read from the Arduino, -1 if the I2C read failed
+static unsigned long lastValidAirCO2Ms = 0; // time of the last successful read of the enclosure CO2
+static float airCO2BaseReference = 4.5f;    // enclosure CO2 setpoint (%) chosen by the user (AIR_CO2=), saved
+static constexpr float AIR_CO2_DEFAULT_PCT = 4.5f;
 unsigned long lastMotorSetSpeedTime = 0;
 static float lastRequestedPumpSpeeds[4] = {NAN, NAN, NAN, NAN};
 static eSHT40Status airTemperatureStatus = SHT40_STATUS_NOT_INITIALISED;
@@ -845,7 +848,13 @@ void beginBioreactorPreferences()
     temperatureController.setReferenceTemperature(baseTemperatureReference);
     pressureChamber.setReferenceLevel(CO2, co2);
     pressureChamber.setReferenceLevel(O2, dioxyg);
-    co2Controller.setReferenceLevel(4.5f);
+    // Enclosure CO2 setpoint (AIR_CO2=), 4.5 % until the user changes it. A TEST_COND sequence
+    // resumed below replaces it by the setpoint of its condition.
+    airCO2BaseReference = bioreactorParameter.getFloat("airCo2Sp", AIR_CO2_DEFAULT_PCT);
+    if (!isfinite(airCO2BaseReference) || airCO2BaseReference < 0.0f ||
+        airCO2BaseReference > CO2Controller::MAX_SETPOINT_PCT)
+        airCO2BaseReference = AIR_CO2_DEFAULT_PCT;
+    co2Controller.setReferenceLevel(airCO2BaseReference);
 
     // Vitesses des pompes en RUN : dernière valeur reçue du front.
     runPumpSpeeds = RUN_PUMP_SPEEDS_DEFAULT;
@@ -928,6 +937,47 @@ bool setBaseTemperatureReference(float temperature)
     baseTemperatureReference = temperature;
     applyCultureTemperatureForCurrentState();
     return true;
+}
+
+/**
+ * @brief Enclosure CO2 setpoint chosen by the user (AIR_CO2=<pct>), saved in flash.
+ * @param pct Setpoint in % (0 = no injection, max CO2Controller::MAX_SETPOINT_PCT).
+ * @return false if the value is invalid or cannot be saved.
+ *
+ * During a TEST_COND sequence the setpoint of the condition is applied instead; the value set
+ * here is applied again at the end of the sequence.
+ */
+bool setAirCO2Reference(float pct)
+{
+    if (!isfinite(pct) || pct < 0.0f || pct > CO2Controller::MAX_SETPOINT_PCT)
+        return false;
+    if (bioreactorParameter.putFloat("airCo2Sp", pct) != sizeof(float))
+        return false;
+
+    airCO2BaseReference = pct;
+    if (!isConditionTestActive())
+        co2Controller.setReferenceLevel(pct);
+    return true;
+}
+
+float getAirCO2BaseReference()
+{
+    return airCO2BaseReference;
+}
+
+/** @brief States in which the enclosure CO2 is regulated: RUN and TEST_COND sequences. */
+static bool isAirCO2RegulatedState()
+{
+    if (bioreactorState == eBioreactorState::TEST)
+        return isConditionTestActive();
+    return bioreactorState == eBioreactorState::RUN;
+}
+
+String getAirCO2StatusFields()
+{
+    return co2Controller.getStatusFields() +
+           ";BASE_SP_PCT=" + String(airCO2BaseReference, 2) +
+           ";REGULATED_STATE=" + String(isAirCO2RegulatedState() ? 1 : 0);
 }
 
 bool getRunCulturePumpSpeeds(
@@ -1505,6 +1555,12 @@ void printBioreactorStateToSerial()
         Serial.print(chamberO2Valid ? "1" : "0");
         Serial.print(";BIO_AIR_CO2_PCT=");
         Serial.print(CO2_Value, 2);
+        Serial.print(";BIO_AIR_CO2_SP_PCT=");
+        Serial.print(co2Controller.getReferenceLevel(), 2);
+        Serial.print(";BIO_AIR_CO2_VALID=");
+        Serial.print(co2Controller.isReadingValid() ? "1" : "0");
+        Serial.print(";BIO_AIR_CO2_OPEN_S=");
+        Serial.print(co2Controller.getTotalOpenMs() / 1000UL);
         Serial.print(";DOOR_OPEN=");
         Serial.print(limitSwitch.getDoorState() ? "1" : "0");
         Serial.print(";TEST_COND_STEP=");
@@ -1692,9 +1748,11 @@ void updateCO2Controller()
 {
     if (millis() - lastCO2UpdateValueTime > 2000)
     {
-        CO2_Value = ledI2C.getCO2Value();
+        CO2_Value = ledI2C.getCO2Value(); // -1 if the I2C read failed
         lastCO2UpdateValueTime = millis();
-        // Serial.println(CO2_Value);
+        if (CO2_Value >= 0.0f)
+            lastValidAirCO2Ms = lastCO2UpdateValueTime;
     }
-    co2Controller.update(CO2_Value);
+    const unsigned long readingAgeMs = (lastValidAirCO2Ms == 0) ? ULONG_MAX : millis() - lastValidAirCO2Ms;
+    co2Controller.update(CO2_Value, readingAgeMs, isAirCO2RegulatedState());
 }

@@ -2,29 +2,56 @@
 #include "main.h"
 #include <math.h>
 
-// circulation (ml/min), O2 (%), CO2 (ppm), duration (min)
-// O2 40/60/80 % x CO2 140 000/160 000/180 000 ppm (9 conditions), circulation 50 ml/min.
-// Random order, chosen so that O2 AND CO2 both change at every step (rises and falls of both gases);
-// the last condition is 80 % / 180 000 ppm. 8 x 11 h + 27 h = 115 h
-// (start Wednesday 2026-11-18 13:00 -> end Monday 2026-11-23 08:00).
+// circulation (ml/min), O2 (%), chamber CO2 (ppm), enclosure CO2 (%), duration (min)
+// Enclosure CO2 = NAN: the enclosure keeps the setpoint chosen by the user (AIR_CO2=).
 static constexpr unsigned long MIN_PER_H = 60UL; // minutes per hour
-static const TestCondition TEST_CONDITIONS[TEST_CONDITION_COUNT] = {
-    {50.0f, 80.0f, 160000.0f, 11UL * MIN_PER_H}, // 1
-    {50.0f, 60.0f, 180000.0f, 11UL * MIN_PER_H}, // 2
-    {50.0f, 80.0f, 140000.0f, 11UL * MIN_PER_H}, // 3
-    {50.0f, 40.0f, 160000.0f, 11UL * MIN_PER_H}, // 4
-    {50.0f, 60.0f, 140000.0f, 11UL * MIN_PER_H}, // 5
-    {50.0f, 40.0f, 180000.0f, 11UL * MIN_PER_H}, // 6
-    {50.0f, 60.0f, 160000.0f, 11UL * MIN_PER_H}, // 7
-    {50.0f, 40.0f, 140000.0f, 11UL * MIN_PER_H}, // 8
-    {50.0f, 80.0f, 180000.0f, 27UL * MIN_PER_H}, // 9 (last)
+static constexpr float AIR_CO2_USER = NAN;
+
+// PHASE 2 (November 2026): O2 40/60/80 % x CO2 140 000/160 000/180 000 ppm, circulation 50 ml/min.
+// Random order, chosen so that O2 AND CO2 both change at every step (rises and falls of both gases);
+// the last condition is 80 % / 180 000 ppm. 8 x 11 h + 27 h = 115 h.
+static const TestCondition PHASE2_CONDITIONS[TEST_CONDITION_COUNT] = {
+    {50.0f, 80.0f, 160000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 1
+    {50.0f, 60.0f, 180000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 2
+    {50.0f, 80.0f, 140000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 3
+    {50.0f, 40.0f, 160000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 4
+    {50.0f, 60.0f, 140000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 5
+    {50.0f, 40.0f, 180000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 6
+    {50.0f, 60.0f, 160000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 7
+    {50.0f, 40.0f, 140000.0f, AIR_CO2_USER, 11UL * MIN_PER_H}, // 8
+    {50.0f, 80.0f, 180000.0f, AIR_CO2_USER, 27UL * MIN_PER_H}, // 9 (last)
 };
+
+// PHASE 3 (December 2026): Phase 2 with CO2 also injected in the ENCLOSURE.
+// O2 fixed at 80 %, chamber CO2 140 000/160 000/180 000 ppm x enclosure CO2 0/2.5/5 %,
+// circulation 50 ml/min. Random order, chamber CO2 AND enclosure CO2 both change at every step;
+// the last condition is 180 000 ppm / 5 %. 8 x 11 h + 27 h = 115 h.
+// Enclosure 0 %: no injection (the CO2 goes down to the room level by itself, slowly).
+static const TestCondition PHASE3_CONDITIONS[TEST_CONDITION_COUNT] = {
+    {50.0f, 80.0f, 160000.0f, 0.0f, 11UL * MIN_PER_H}, // 1
+    {50.0f, 80.0f, 140000.0f, 2.5f, 11UL * MIN_PER_H}, // 2
+    {50.0f, 80.0f, 180000.0f, 0.0f, 11UL * MIN_PER_H}, // 3
+    {50.0f, 80.0f, 160000.0f, 2.5f, 11UL * MIN_PER_H}, // 4
+    {50.0f, 80.0f, 140000.0f, 5.0f, 11UL * MIN_PER_H}, // 5
+    {50.0f, 80.0f, 180000.0f, 2.5f, 11UL * MIN_PER_H}, // 6
+    {50.0f, 80.0f, 160000.0f, 5.0f, 11UL * MIN_PER_H}, // 7
+    {50.0f, 80.0f, 140000.0f, 0.0f, 11UL * MIN_PER_H}, // 8
+    {50.0f, 80.0f, 180000.0f, 5.0f, 27UL * MIN_PER_H}, // 9 (last)
+};
+
+static constexpr uint8_t DEFAULT_PLAN = 3;
+static uint8_t activePlan = DEFAULT_PLAN; // 2 or 3, saved in flash ("tcPlan")
+
+static const TestCondition *conditions()
+{
+    return activePlan == 2 ? PHASE2_CONDITIONS : PHASE3_CONDITIONS;
+}
 
 unsigned long getTestConditionDurationMs(uint8_t index)
 {
     if (index >= TEST_CONDITION_COUNT)
         return 0;
-    return TEST_CONDITIONS[index].durationMin * 60UL * 1000UL;
+    return conditions()[index].durationMin * 60UL * 1000UL;
 }
 
 unsigned long getTestSequenceDurationMs()
@@ -69,21 +96,39 @@ static void clearProgress()
 
 static String conditionFields(uint8_t index)
 {
-    const TestCondition &c = TEST_CONDITIONS[index];
-    return ";STEP=" + String(index + 1) +
-           ";TOTAL=" + String(TEST_CONDITION_COUNT) +
-           ";CIRCULATION=" + String(c.circulationPumpSpeed, 1) +
-           ";O2=" + String(c.o2Reference, 1) +
-           ";CO2=" + String(c.co2Reference, 0);
+    const TestCondition &c = conditions()[index];
+    String fields = ";STEP=" + String(index + 1) +
+                    ";TOTAL=" + String(TEST_CONDITION_COUNT) +
+                    ";PLAN=" + String(activePlan) +
+                    ";CIRCULATION=" + String(c.circulationPumpSpeed, 1) +
+                    ";O2=" + String(c.o2Reference, 1) +
+                    ";CO2=" + String(c.co2Reference, 0);
+    if (isfinite(c.airCo2Reference))
+        fields += ";AIR_CO2=" + String(c.airCo2Reference, 1);
+    return fields;
+}
+
+/** @brief Enclosure CO2 setpoint of a condition, or the user setpoint if the plan does not set it. */
+static float airCO2ReferenceFor(const TestCondition &c)
+{
+    return isfinite(c.airCo2Reference) ? c.airCo2Reference : getAirCO2BaseReference();
+}
+
+static void applyConditionReferences(const TestCondition &c)
+{
+    pressureChamber.setReferenceLevel(O2, c.o2Reference);
+    pressureChamber.setReferenceLevel(CO2, c.co2Reference);
+    co2Controller.setReferenceLevel(airCO2ReferenceFor(c));
 }
 
 static String conditionText(uint8_t index)
 {
-    const TestCondition &c = TEST_CONDITIONS[index];
+    const TestCondition &c = conditions()[index];
     return "condition " + String(index + 1) + "/" + String(TEST_CONDITION_COUNT) +
            " (circulation " + String(c.circulationPumpSpeed, 0) +
            ", O2 " + String(c.o2Reference, 0) + " %" +
-           ", CO2 " + String(c.co2Reference, 0) + " ppm)";
+           ", CO2 " + String(c.co2Reference, 0) + " ppm" +
+           (isfinite(c.airCo2Reference) ? ", CO2 enceinte " + String(c.airCo2Reference, 1) + " %" : String("")) + ")";
 }
 
 static void printStepEnd(uint8_t index, unsigned long now)
@@ -96,9 +141,7 @@ static void startStep(uint8_t index, unsigned long now)
 {
     conditionIndex = index;
     conditionStartMs = now;
-    const TestCondition &c = TEST_CONDITIONS[index];
-    pressureChamber.setReferenceLevel(O2, c.o2Reference);
-    pressureChamber.setReferenceLevel(CO2, c.co2Reference);
+    applyConditionReferences(conditions()[index]);
     Serial.println("EVENT:TEST_COND:STEP_START" + conditionFields(index) +
                    ";DURATION_S=" + String(getTestConditionDurationMs(index) / 1000UL));
     saveProgress(now);
@@ -108,6 +151,7 @@ static void restoreReferences()
 {
     pressureChamber.setReferenceLevel(O2, savedO2Reference);
     pressureChamber.setReferenceLevel(CO2, savedCO2Reference);
+    co2Controller.setReferenceLevel(getAirCO2BaseReference()); // user setpoint (AIR_CO2=)
 }
 
 /**
@@ -158,6 +202,7 @@ eTestConditionStartResult startConditionTest(uint8_t firstStep)
     conditionStartMs = now; // startStep() sets it again; needed for saveProgress()
     Serial.println("EVENT:TEST_COND:SEQUENCE_START;FIRST_STEP=" + String(firstStep) +
                    ";TOTAL=" + String(TEST_CONDITION_COUNT) +
+                   ";PLAN=" + String(activePlan) +
                    ";STEP_DURATION_S=" + String(getTestConditionDurationMs(firstStep - 1) / 1000UL) +
                    ";TOTAL_DURATION_S=" + String(getTestSequenceDurationMs() / 1000UL));
     Serial.println("> Debut de la sequence de test -> debut de la " + conditionText(firstStep - 1));
@@ -212,6 +257,9 @@ void updateConditionTest()
 
 void restoreConditionTestAfterBoot()
 {
+    const uint8_t storedPlan = bioreactorParameter.getUChar("tcPlan", DEFAULT_PLAN);
+    activePlan = (storedPlan == 2 || storedPlan == 3) ? storedPlan : DEFAULT_PLAN;
+
     if (!bioreactorParameter.getBool("tcActive", false))
         return;
 
@@ -247,9 +295,7 @@ void restoreConditionTestAfterBoot()
     conditionStartMs = now - stepMs; // unsigned arithmetic: now - conditionStartMs == stepMs
     sequenceStartMs = now - seqMs;
 
-    const TestCondition &c = TEST_CONDITIONS[step];
-    pressureChamber.setReferenceLevel(O2, c.o2Reference);
-    pressureChamber.setReferenceLevel(CO2, c.co2Reference);
+    applyConditionReferences(conditions()[step]);
     lastProgressSaveMs = now;
 
     Serial.println("EVENT:TEST_COND:RESUMED" + conditionFields(step) +
@@ -260,7 +306,7 @@ void restoreConditionTestAfterBoot()
 
 const TestCondition &getCurrentTestCondition()
 {
-    return TEST_CONDITIONS[conditionIndex];
+    return conditions()[conditionIndex];
 }
 
 uint8_t getConditionTestStep()
@@ -285,4 +331,19 @@ String getConditionTestStatusFields()
     return "TEST_COND=RUNNING" + conditionFields(conditionIndex) +
            ";ELAPSED_S=" + String(elapsedMs / 1000UL) +
            ";REMAINING_S=" + String(remainingMs / 1000UL);
+}
+
+bool setTestConditionPlan(uint8_t plan)
+{
+    if (conditionTestActive || (plan != 2 && plan != 3))
+        return false;
+    if (bioreactorParameter.putUChar("tcPlan", plan) != sizeof(uint8_t))
+        return false;
+    activePlan = plan;
+    return true;
+}
+
+uint8_t getTestConditionPlan()
+{
+    return activePlan;
 }

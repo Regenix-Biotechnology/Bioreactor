@@ -56,7 +56,7 @@ plus de quelques centaines de millisecondes : le watchdog matériel est réglé 
 | `ph_co2_regulation.*` | Régulation lente pH → correction (*trim*) de la consigne CO2 de la chambre |
 | `co2_controller.*` | CO2 de l'**enceinte** (air du bioréacteur) : vanne `CO2_ATM` selon la mesure du S8 |
 | `alarm_monitor.*` | Transforme les mesures en alarmes / avertissements (champs `ALARMS=`/`WARNINGS=` de `ENV`, événements `EVENT:ALARM:ON/OFF`) |
-| `test_conditions.*` | Séquence de test `TEST_COND` (9 conditions O2/CO2, reprise après reboot) |
+| `test_conditions.*` | Séquence de test `TEST_COND` : plans phase 2 et phase 3 (9 conditions chacun), reprise après reboot |
 | `heat_test.*` | Test de chauffe `HEAT_TEST` |
 | `TestSequence.*` | Calibration des débits de gaz `FLOW_TEST` (O2 / CO2) |
 
@@ -104,7 +104,7 @@ tests unitaires de la séquence de nettoyage (`pio test`).
 | 7 | `updateAlarmMonitor()` | 1 s |
 | 8 | `updateLEDState()` | 1 s (I2C vers l'Arduino) |
 | 9 | `receiveSerialCommand()` | chaque tour |
-| 10 | `updateCO2Controller()` | 2 s (CO2 enceinte) |
+| 10 | `updateCO2Controller()` | lecture 2 s, impulsions à chaque tour (CO2 enceinte) |
 | 11 | `kickWatchDog()` | chaque tour |
 
 **Règle** : toutes les impressions série « de fond » passent par
@@ -165,11 +165,27 @@ correction de la consigne CO2 : `pas = consigne × (10^(moyenne − cible) − 1
 
 ### CO2 de l'enceinte (`co2_controller`)
 Le CO2 de l'air de l'enceinte est mesuré par le Senseair S8 branché sur l'Arduino et lu en
-I2C toutes les 2 s (`ledI2C.getCO2Value()`, en %). La vanne `CO2_ATM` (sortie 3 de l'IO
-expander) est pilotée par une machine à états à seuils **codés en dur** (4,0 / 4,45 / 4,55 %).
-`setReferenceLevel(4.5f)` est appelé au démarrage mais la valeur n'est pas utilisée par les
-seuils. *À vérifier* : la plage du S8 et la mise à l'échelle `raw × 5,5 / 10000` faite par
-l'Arduino (sur les données de la phase 2, l'enceinte est restée vers 1,1 %).
+I2C toutes les 2 s (`ledI2C.getCO2Value()`, en %, -1 si la lecture échoue). La vanne `CO2_ATM`
+(sortie 3 de l'IO expander) injecte par impulsions, au plus une toutes les 10 s : 500 ms à plus
+de 0,5 % sous la consigne, puis une impulsion proportionnelle à l'écart (150 → 500 ms), vanne
+fermée à partir de consigne − 0,05 %.
+
+- Régulé **uniquement en RUN et pendant une séquence `TEST_COND`** ; vanne fermée ailleurs.
+- Consigne `AIR_CO2=<pct>` (0 à 8 %, 0 = pas d'injection), sauvegardée (`airCo2Sp`, 4,5 % par
+  défaut) ; `AIR_CO2=STATUS` donne l'état. Pendant un `TEST_COND`, la condition impose sa
+  propre consigne (plan phase 3), puis la consigne utilisateur est rétablie.
+- Mesure invalide (-1, hors 0–10 %, plus vieille que 10 s) → vanne fermée.
+- Sécurité : à pleine injection, si la mesure ne monte pas de 0,1 % en 30 min (bouteille vide,
+  ligne non branchée, capteur saturé ou figé), l'injection s'arrête :
+  `EVENT:AIR_CO2:FAULT;REASON=NO_RISE` et avertissement `AIR_CO2_FAULT`, effacé par une nouvelle
+  consigne ou une nouvelle condition de test.
+- Ligne `ENV` : `BIO_AIR_CO2_PCT`, `BIO_AIR_CO2_SP_PCT`, `BIO_AIR_CO2_VALID`,
+  `BIO_AIR_CO2_OPEN_S` (temps d'ouverture cumulé de la vanne depuis le démarrage).
+
+Le capteur est un S8 5 % (004-0-0017) : depuis décembre 2026 l'Arduino convertit
+`raw / 1000` (avant : `raw × 5,5 / 10000`, soit 0,55 × la vraie valeur) et envoie -1 si le S8 ne
+répond plus depuis 15 s. Pendant la phase 2, la mesure est restée figée à 1,12 % pendant
+plusieurs jours : à vérifier avec le pré-test de la phase 3 (capteur dans un incubateur à 5 %).
 
 ---
 
@@ -200,6 +216,8 @@ Espace `Preferences` **`bioreactor`** (objet `bioreactorParameter`) :
 | `cultureCfg` | Consignes de culture (`CULTURE=`) |
 | `runPumps` | Vitesses des pompes en RUN (`RUN_PUMPS=`) |
 | `co2Trim`, `phCo2En`, `phMin`, `phMax` | Régulation pH → CO2 (trim courant, activation, bande) |
+| `airCo2Sp` | Consigne du CO2 de l'enceinte (`AIR_CO2=`) |
+| `tcPlan` | Plan de la séquence `TEST_COND` (2 = phase 2, 3 = phase 3) |
 | `tcActive`, `tcStep`, `tcStepMs`, `tcSeqMs`, `tcO2Sv`, `tcCO2Sv` | Progression de `TEST_COND` (reprise après reboot) |
 | `htActive`, `htStep`, `htSp` | Progression de `HEAT_TEST` |
 
@@ -211,7 +229,7 @@ Pour remettre à zéro : effacer la flash (`pio run -t erase`) puis reflasher.
 
 - **Sens front → ESP32** : une commande par ligne, éventuellement suivie de `#<id>` pour
   corréler la réponse. Exemples : `STATE=3`, `CULTURE=…`, `RUN_PUMPS=…`, `PH_CO2=ON`,
-  `PH_BAND=7.2,7.4`, `TEST_COND=START`, `HEAT_TEST=START`, `FLOW_TEST=AUTO_CO2`,
+  `PH_BAND=7.2,7.4`, `AIR_CO2=5`, `TEST_COND=PLAN,3`, `TEST_COND=START`, `HEAT_TEST=START`, `FLOW_TEST=AUTO_CO2`,
   `CLEANING=…`, `ALARM=ACK`, `STATUS?`.
 - **Sens ESP32 → front** :
   - `ENV;…` et `SENSORS;…` chaque seconde (télémétrie, voir `sensor_telemetry_serial_protocol.md`) ;

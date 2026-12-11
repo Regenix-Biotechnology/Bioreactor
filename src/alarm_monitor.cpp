@@ -34,6 +34,7 @@ enum AlarmIndex : uint8_t
     CO2_RANGE,
     O2_RANGE,
     IO_OUTPUT_FAILURE,
+    AIR_CO2_FAULT,
     RULE_COUNT
 };
 
@@ -49,6 +50,7 @@ static AlarmRule rules[RULE_COUNT] = {
     {"CO2_RANGE", eAlarmLevel::WARNING, 60UL * 60000UL, false, 0, 0, false},
     {"O2_RANGE", eAlarmLevel::WARNING, 60UL * 60000UL, false, 0, 0, false},
     {"IO_OUTPUT_FAILURE", eAlarmLevel::WARNING, 0UL, false, 0, 0, false},
+    {"AIR_CO2_FAULT", eAlarmLevel::WARNING, 0UL, false, 0, 0, false},
 };
 
 static bool cleaningErrorLatched = false;
@@ -134,6 +136,9 @@ static void evaluateConditions(bool conditions[RULE_COUNT], unsigned long now)
                                        pressureChamber.getO2Tolerance());
 
     conditions[IO_OUTPUT_FAILURE] = lastOutputFailureMs != 0 && now - lastOutputFailureMs < IO_FAILURE_HOLD_MS;
+
+    // Enclosure CO2: injection stopped because the reading did not rise (see co2_controller.h)
+    conditions[AIR_CO2_FAULT] = co2Controller.isFaulted();
 }
 
 void updateAlarmMonitor()

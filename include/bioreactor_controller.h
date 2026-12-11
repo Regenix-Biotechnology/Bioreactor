@@ -70,6 +70,12 @@ bool setRunPumpSpeeds(float circulationSpeed, float culturePump1Speed, float cul
 String getRunPumpSpeedsFields();
 void applyCultureTemperatureForCurrentState();
 
+// Enclosure CO2 (CO2Controller): user setpoint AIR_CO2=<pct>, saved in flash ("airCo2Sp").
+bool setAirCO2Reference(float pct);
+float getAirCO2BaseReference();
+/** @brief "AIR_CO2_SP_PCT=..;AIR_CO2_PCT=..;...;BASE_SP_PCT=..;REGULATED_STATE=.." for AIR_CO2=STATUS. */
+String getAirCO2StatusFields();
+
 // Heater safety limits (setHeatersState) and alarms (alarm_monitor)
 static constexpr float AIR_TEMP_MAX_C = 42.0f;         // heater cut if the air is hotter (protects the culture)
 static constexpr float WATER_OVERTEMP_MARGIN_C = 1.0f; // ERR:TEMP:OVERTEMP if water > setpoint + margin

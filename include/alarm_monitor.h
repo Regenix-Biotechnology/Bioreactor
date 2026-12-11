@@ -25,6 +25,9 @@
  *   CO2_RANGE            chamber CO2 outside setpoint ± tolerance for 60 min
  *   O2_RANGE             chamber O2 outside setpoint ± tolerance for 60 min
  *   IO_OUTPUT_FAILURE    an output command (I2C expander) failed in the last minute (any state)
+ *   AIR_CO2_FAULT        enclosure CO2 injection stopped: no rise of the reading after 30 min of
+ *                        pulses (empty bottle, gas not connected, S8 saturated). Cleared by AIR_CO2=
+ *                        (any state)
  *
  * A condition is cleared when it has been false for 30 s (no flapping around a limit).
  *
